@@ -1,4 +1,6 @@
 # Keeps dependencies, GitHub Actions and the Docker base image up to date.
+# Node.js stays on the 24 LTS line (docs/decisions.md D40), so major bumps of
+# the node image and @types/node are ignored; move to the next LTS on purpose.
 version: 2
 updates:
   - package-ecosystem: npm
@@ -8,6 +10,9 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -16,3 +21,6 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
