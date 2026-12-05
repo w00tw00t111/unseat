@@ -4,7 +4,7 @@
 // Filters live in the URL (lib/reports/params.ts), so a report can be
 // bookmarked, and each "Export CSV" link downloads exactly what's on screen.
 
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, Plus } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
@@ -17,6 +17,8 @@ import { StatTile } from "@/components/reports/stat-tile";
 import { VolumeChart } from "@/components/reports/volume-chart";
 import { PRIORITY_LABEL, STATUS_LABEL } from "@/components/tickets/chips";
 import { requireStaff } from "@/lib/auth/session";
+import { ReportsNav } from "@/components/reports/reports-nav";
+import { buttonVariants } from "@/components/ui/button";
 import { ValidationFailed } from "@/lib/errors";
 import { formatCount, formatDuration, formatPercent, formatUsd } from "@/lib/reports/format";
 import { parseReportParams, reportQuery, type ReportParams } from "@/lib/reports/params";
@@ -56,7 +58,7 @@ const one = (v: unknown) => (Array.isArray(v) ? String(v[0] ?? "") : typeof v ==
 
 export default async function ReportsPage({ searchParams }: PageProps<"/reports">) {
   await connection();
-  const { actor } = await requireStaff();
+  const { actor, user } = await requireStaff();
   const raw = await searchParams;
   // Days start at midnight in the organisation's time zone (Settings).
   const params = parseReportParams(raw, undefined, await reports.reportTimeZone(actor));
@@ -96,7 +98,8 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
     if (!(err instanceof ValidationFailed)) throw err;
     return (
       <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
-        <h1 className="text-2xl">Reports</h1>
+        <ReportsNav isAdmin={user.role === "admin"} />
+        <h1 className="mt-4 text-2xl">Reports</h1>
         <div role="alert" className="mt-5 flex items-start gap-2 rounded-xl border bg-card p-4 text-[0.85rem]">
           <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
           <div>
@@ -117,12 +120,19 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
 
   return (
     <div className={cn("mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 sm:py-8", CHART_COLORS)}>
-      <div className="flex flex-wrap items-end justify-between gap-3">
+      <ReportsNav isAdmin={user.role === "admin"} />
+      <div className="mt-4 flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl">Reports</h1>
           <p className="mt-1 text-[0.85rem] text-muted-foreground">{formatRange(params)}</p>
         </div>
-        <ExportLink href={exportHref(params, "overview")} label="Export headline numbers as CSV" />
+        <div className="flex flex-wrap items-center gap-2">
+          <ExportLink href={exportHref(params, "overview")} label="Export headline numbers as CSV" />
+          <Link href="/reports/new" className={cn(buttonVariants(), "press h-11 sm:h-9")}>
+            <Plus aria-hidden />
+            New report
+          </Link>
+        </div>
       </div>
 
       <div className="mt-5">

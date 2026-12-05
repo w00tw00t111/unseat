@@ -403,6 +403,26 @@ describe("reports", () => {
     expect(rate.points.filter((p) => p.cells[0].value !== null)).toHaveLength(3);
   });
 
+  it("leaves a time or rate with nothing to measure empty (null), while counts show 0", async () => {
+    const median = await reports.runReport(admin, { metric: "resolution_median", chart: "line", over: "day" });
+    const cells = median.points.map((p) => p.cells[0].value);
+    // T1, T2 and T3 resolved on three different days: 2h, 4h and 10h. Every other day has no value, not 0h.
+    expect(cells.filter((v) => v !== null).sort((a, b) => a! - b!)).toEqual([7200, 14400, 36000]);
+    expect(cells.filter((v) => v === null)).toHaveLength(median.points.length - 3);
+    expect(cells).not.toContain(0);
+
+    // The same per group: a category with no resolves in a week is null for that week.
+    const grouped = await reports.runReport(admin, { metric: "first_response_p90", chart: "line", over: "week", groupBy: "category" });
+    const flat = grouped.points.flatMap((p) => p.cells.map((c) => c.value));
+    expect(flat).toContain(null);
+    expect(flat).not.toContain(0);
+
+    // Counts are different: an empty day really is 0 tickets.
+    const counts = await reports.runReport(admin, { metric: "tickets_resolved", chart: "column", over: "day" });
+    expect(counts.points.map((p) => p.cells[0].value)).not.toContain(null);
+    expect(counts.points.filter((p) => p.cells[0].value === 0)).toHaveLength(counts.points.length - 3);
+  });
+
   it("buckets days in the organisation's time zone", async () => {
     const { getSetting, setSetting } = await import("@/lib/settings");
     const { dayIn } = await import("@/lib/reports/time");
