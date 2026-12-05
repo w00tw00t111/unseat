@@ -18,6 +18,10 @@ export const ACTIONS = [
   "fields.read",
   "fields.manage",
   "reports.read",
+  "reports.private.manage", // a saved report or dashboard only its creator sees
+  "reports.shared.manage", // one the whole team sees
+  "wallboards.manage",
+  "wallboard.read", // view a wallboard (a TV screen showing live numbers)
   "settings.manage",
   "users.manage",
   "workflows.manage",
@@ -30,6 +34,12 @@ export type Action = (typeof ACTIONS)[number];
 export type Resource = {
   /** For tickets: who requested it, so requesters can only see their own. */
   requesterId?: string | null;
+  /** For saved reports: who made it. Leave out when creating a new one. */
+  createdBy?: string | null;
+  /** For saved reports: private (its creator only) or shared (the team). */
+  visibility?: "private" | "shared";
+  /** For wallboard.read: which wallboard is being shown. */
+  wallboardId?: string | null;
 };
 
 // Agents work tickets, write KB, and view reports. Admins do everything.
@@ -43,6 +53,7 @@ const AGENT_ACTIONS: ReadonlySet<Action> = new Set<Action>([
   "kb.write",
   "fields.read",
   "reports.read",
+  "wallboard.read",
   "actions.approve",
 ]);
 
@@ -70,7 +81,23 @@ const SCOPE_ACTIONS: Record<Scope, readonly Action[]> = {
   "reports:read": ["reports.read"],
 };
 
+/**
+ * A private saved report is its creator's alone: any agent or admin may make
+ * one, but only the person who made it may change or delete it (admins
+ * included; they manage shared items instead). A shared item never counts.
+ */
+function managesOwnPrivateItem(actor: Actor, resource: Resource): boolean {
+  if (actor.type !== "user" || (actor.role !== "agent" && actor.role !== "admin") || !actor.id) return false;
+  if (resource.visibility === "shared") return false;
+  // No createdBy: making a new one, which is always theirs.
+  return resource.createdBy === undefined || resource.createdBy === actor.id;
+}
+
 export function can(actor: Actor, action: Action, resource: Resource = {}): boolean {
+  // Ownership rules come before the role shortcuts below ("admins do
+  // everything" doesn't extend to someone else's private report).
+  if (action === "reports.private.manage" && actor.type !== "system") return managesOwnPrivateItem(actor, resource);
+
   switch (actor.type) {
     case "system":
       // Setup, the sweep and email intake run as the system.
@@ -79,6 +106,9 @@ export function can(actor: Actor, action: Action, resource: Resource = {}): bool
       return AI_ACTIONS.has(action);
     case "workflow":
       return WORKFLOW_ACTIONS.has(action);
+    case "wallboard":
+      // A wallboard link shows one board and nothing else.
+      return action === "wallboard.read" && !!actor.id && resource.wallboardId === actor.id;
     case "api_key":
     case "mcp":
       return actor.scopes.some((scope) => SCOPE_ACTIONS[scope].includes(action));

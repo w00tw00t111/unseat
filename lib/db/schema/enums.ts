@@ -17,7 +17,7 @@ export const MESSAGE_VISIBILITIES = ["public", "internal"] as const;
 export const MESSAGE_AUTHOR_TYPES = ["requester", "agent", "ai", "system"] as const;
 
 // Same values as Actor.type (lib/auth/actor.ts) so every surface shows on the timeline.
-export const EVENT_ACTOR_TYPES = ["user", "api_key", "mcp", "workflow", "ai", "system"] as const;
+export const EVENT_ACTOR_TYPES = ["user", "api_key", "mcp", "workflow", "ai", "system", "wallboard"] as const;
 
 export const TICKET_EVENT_TYPES = [
   "created",
@@ -49,6 +49,9 @@ export const ADMIN_EVENT_ENTITIES = [
   "sla_policy",
   "calendar",
   "api_key",
+  "report",
+  "dashboard",
+  "wallboard",
 ] as const;
 
 export const FIELD_ENTITIES = ["ticket", "user"] as const;
@@ -88,3 +91,7 @@ export const NOTIFICATION_TYPES = [
   "sla_warning",
   "sla_breached",
 ] as const;
+
+// Saved reports and dashboards: private to their creator, or shared with everyone by an admin.
+export const ITEM_VISIBILITIES = ["private", "shared"] as const;
+export const DASHBOARD_TILE_SIZES = ["third", "half", "full"] as const;

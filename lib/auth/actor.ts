@@ -1,10 +1,11 @@
 // Who is doing something.
 //
 // Services take an Actor, never a request or a cookie. Today actors come from
-// signed-in sessions, workflows, the AI pipeline and the system itself. In v1.5
+// signed-in sessions, workflows, the AI pipeline, wallboard links and the
+// system itself. In v1.5
 // API keys and MCP tokens become actors too, without touching any service.
 
-export const ACTOR_TYPES = ["user", "api_key", "mcp", "workflow", "ai", "system"] as const;
+export const ACTOR_TYPES = ["user", "api_key", "mcp", "workflow", "ai", "system", "wallboard"] as const;
 export type ActorType = (typeof ACTOR_TYPES)[number];
 
 export const ROLES = ["admin", "agent", "requester"] as const;
@@ -35,6 +36,15 @@ export function aiActor(): Actor {
 
 export function workflowActor(workflowId: string): Actor {
   return { type: "workflow", id: workflowId, role: null, scopes: [] };
+}
+
+/**
+ * A wallboard screen (a TV in the office) showing live numbers through its
+ * secret link. It may only read its own wallboard: no tickets, no settings,
+ * and it never counts as a signed-in agent or admin.
+ */
+export function wallboardActor(wallboardId: string): Actor {
+  return { type: "wallboard", id: wallboardId, role: null, scopes: [] };
 }
 
 export function userActor(user: { id: string; role: Role }): Actor {

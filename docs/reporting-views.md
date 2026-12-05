@@ -118,11 +118,14 @@ chosen value. To slice anything by a custom field, join this view to
 ## 4. The same numbers as the Reports page
 
 These follow the definitions in `lib/reports/metrics.ts`. "In range" means
-`from <= time < to`.
+`from <= time < to`. On the Reports page, days (for "Last 30 days" and for
+each point on a chart) start at midnight in the organisation's time zone,
+set in Settings › General.
 
 ```sql
--- Tickets created per day
-select date_trunc('day', created_at) as day, count(*)
+-- Tickets created per day, with days starting at midnight in your time zone
+-- (the Reports page uses the time zone set in Settings › General)
+select date_trunc('day', created_at at time zone 'Europe/London') as day, count(*)
 from reporting.ticket_events where type = 'created' group by 1 order by 1;
 
 -- Median and p90 first response, in hours
@@ -161,6 +164,10 @@ The full definitions:
   `resolved_by = 'ai'` and no public reply written by an agent.
 - **Reopen rate:** of the tickets with a `resolved` event in the range, the
   share with a `reopened` event after it.
+- **Open tickets:** tickets that are new, open or pending right now. The date
+  range doesn't apply.
+- **SLA breaches:** `sla_breached` events in the range. A ticket that misses
+  both targets, or misses again after being reopened, counts once per breach.
 - **Backlog by age:** tickets that are new, open or pending right now,
   grouped by how long ago they were created. The date range doesn't apply.
 - **SLA compliance:** first, take the tickets with a due date that were

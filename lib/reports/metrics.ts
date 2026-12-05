@@ -13,6 +13,8 @@
 export type MetricId =
   | "tickets_created"
   | "tickets_resolved"
+  | "tickets_open"
+  | "ai_resolved"
   | "first_response_time"
   | "resolution_time"
   | "ai_resolved_rate"
@@ -44,6 +46,18 @@ export const METRICS: Record<MetricId, MetricDefinition> = {
     id: "tickets_resolved",
     label: "Tickets resolved",
     definition: "Tickets that are resolved or closed now and were last resolved in range.",
+    rangeAppliesTo: "resolved_at",
+  },
+  tickets_open: {
+    id: "tickets_open",
+    label: "Open tickets",
+    definition: "Tickets that are new, open or pending right now.",
+    rangeAppliesTo: "now",
+  },
+  ai_resolved: {
+    id: "ai_resolved",
+    label: "Resolved by AI",
+    definition: "Tickets resolved in range with resolved_by = AI and no public reply from an agent (the top half of the AI-resolved rate).",
     rangeAppliesTo: "resolved_at",
   },
   first_response_time: {

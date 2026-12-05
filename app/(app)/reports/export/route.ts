@@ -105,9 +105,9 @@ export async function GET(request: NextRequest) {
     const values = search.getAll(key);
     raw[key] = values.length === 1 ? values[0] : values;
   }
-  const params = parseReportParams(raw);
-
   try {
+    // Days start at midnight in the organisation's time zone, like the page.
+    const params = parseReportParams(raw, undefined, await reports.reportTimeZone(actor));
     const table = await build(name, actor, params);
     const filename = `unseat-${name}-${params.fromDate}-to-${params.toDate}.csv`;
     return new Response(toCsv(table.header, table.rows), {

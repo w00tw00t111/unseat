@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aiActor, systemActor, userActor, workflowActor, type Actor } from "./actor";
+import { aiActor, systemActor, userActor, wallboardActor, workflowActor, type Actor } from "./actor";
 import { assertCan, can, ACTIONS } from "./can";
 import { Forbidden } from "@/lib/errors";
 
@@ -67,5 +67,78 @@ describe("can()", () => {
   it("assertCan throws Forbidden", () => {
     expect(() => assertCan(agent, "settings.manage")).toThrow(Forbidden);
     expect(() => assertCan(agent, "ticket.read")).not.toThrow();
+  });
+});
+
+describe("can(): saved reports and wallboards", () => {
+  const otherAgent = userActor({ id: "u-agent-2", role: "agent" });
+  const apiKey: Actor = { type: "api_key", id: "k-1", role: null, scopes: ["reports:read", "tickets:write"] };
+
+  it("lets any agent or admin make a private report, and only its creator change it", () => {
+    for (const actor of [agent, admin]) {
+      expect(can(actor, "reports.private.manage")).toBe(true); // a new one
+      expect(can(actor, "reports.private.manage", { createdBy: actor.id, visibility: "private" })).toBe(true);
+    }
+    // Someone else's private report: not even an admin.
+    expect(can(otherAgent, "reports.private.manage", { createdBy: agent.id, visibility: "private" })).toBe(false);
+    expect(can(admin, "reports.private.manage", { createdBy: agent.id, visibility: "private" })).toBe(false);
+    // An unknown creator counts as someone else.
+    expect(can(agent, "reports.private.manage", { createdBy: null })).toBe(false);
+  });
+
+  it("never treats a shared report as private, even for its creator", () => {
+    expect(can(agent, "reports.private.manage", { createdBy: agent.id, visibility: "shared" })).toBe(false);
+    expect(can(admin, "reports.private.manage", { createdBy: admin.id, visibility: "shared" })).toBe(false);
+  });
+
+  it("leaves shared reports and wallboards to admins", () => {
+    expect(can(admin, "reports.shared.manage", { createdBy: agent.id, visibility: "shared" })).toBe(true);
+    expect(can(admin, "wallboards.manage")).toBe(true);
+    expect(can(agent, "reports.shared.manage")).toBe(false);
+    expect(can(agent, "reports.shared.manage", { createdBy: agent.id, visibility: "shared" })).toBe(false);
+    expect(can(agent, "wallboards.manage")).toBe(false);
+  });
+
+  it("lets agents and admins view wallboards", () => {
+    expect(can(agent, "wallboard.read", { wallboardId: "wb-1" })).toBe(true);
+    expect(can(admin, "wallboard.read", { wallboardId: "wb-1" })).toBe(true);
+  });
+
+  it("keeps requesters, the AI, workflows and API keys away from all of it", () => {
+    const actions = ["reports.private.manage", "reports.shared.manage", "wallboards.manage", "wallboard.read"] as const;
+    for (const actor of [requester, aiActor(), workflowActor("wf-1"), apiKey]) {
+      for (const action of actions) {
+        expect(can(actor, action)).toBe(false);
+        expect(can(actor, action, { createdBy: actor.id, visibility: "private" })).toBe(false);
+      }
+    }
+  });
+
+  it("the system may manage any of it (setup, seeds)", () => {
+    expect(can(systemActor(), "reports.private.manage", { createdBy: agent.id, visibility: "private" })).toBe(true);
+    expect(can(systemActor(), "reports.shared.manage")).toBe(true);
+  });
+});
+
+describe("can(): the wallboard actor", () => {
+  const board = wallboardActor("wb-1");
+
+  it("may read its own wallboard", () => {
+    expect(can(board, "wallboard.read", { wallboardId: "wb-1" })).toBe(true);
+  });
+
+  it("may not read another wallboard, or one it can't name", () => {
+    expect(can(board, "wallboard.read", { wallboardId: "wb-2" })).toBe(false);
+    expect(can(board, "wallboard.read")).toBe(false);
+    expect(can(board, "wallboard.read", { wallboardId: null })).toBe(false);
+  });
+
+  it("may do nothing else at all", () => {
+    for (const action of ACTIONS) {
+      if (action === "wallboard.read") continue;
+      expect(can(board, action)).toBe(false);
+      expect(can(board, action, { wallboardId: "wb-1", createdBy: "wb-1", requesterId: "wb-1" })).toBe(false);
+    }
+    expect(() => assertCan(board, "reports.read")).toThrow(Forbidden);
   });
 });

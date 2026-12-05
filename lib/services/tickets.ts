@@ -315,11 +315,23 @@ function sameValue(a: unknown, b: unknown): boolean {
 // Reads
 // ---------------------------------------------------------------------------
 
+export type SlaFilter = (typeof SLA_FILTERS)[number];
+
 /**
- * SQL for the SLA filters, matching slaState on read. Uses the stored
- * warning points and due dates (indexed), so no calendar math per row.
+ * WHERE clause for the inbox's SLA filters, on the `tickets` table. Shared so
+ * other counts (e.g. the reports wallboard) use exactly the same definition.
+ *
+ * - "soon": a ticking clock (not paused, not met, not already breached) is
+ *   past its 75% warning point but not yet due.
+ * - "breached": a clock that is still open (first response not sent, or
+ *   ticket not resolved/closed) is marked breached or past its due date.
+ *   Paused tickets count only if the breach was already recorded.
+ *
+ * Matches slaState on read. Uses the stored warning points and due dates
+ * (indexed), so no calendar math per row. Pass the same `now` for every
+ * count on one screen so they agree.
  */
-function slaFilter(kind: (typeof SLA_FILTERS)[number], now: Date): SQL {
+export function slaFilter(kind: SlaFilter, now: Date): SQL {
   // Raw SQL skips the column's Date mapping, so pass an explicit timestamp.
   const at = sql`${now.toISOString()}::timestamptz`;
   const firstTicking = sql`${tickets.firstResponseAt} is null`;

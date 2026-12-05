@@ -43,6 +43,20 @@
       "when": 1796498693300,
       "tag": "0005_sla_default_policy",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796505179071,
+      "tag": "0006_reports_dashboards_wallboards",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796506228580,
+      "tag": "0007_report_time_indexes",
+      "breakpoints": true
     }
   ]
 }

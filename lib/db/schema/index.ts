@@ -6,3 +6,4 @@ export * from "./tickets";
 export * from "./admin";
 export * from "./content";
 export * from "./automation";
+export * from "./reports";

@@ -82,6 +82,9 @@ export const tickets = pgTable(
     index("tickets_created_at_idx").on(t.createdAt),
     index("tickets_first_response_due_idx").on(t.firstResponseDueAt),
     index("tickets_resolution_due_idx").on(t.resolutionDueAt),
+    // Reports filter on when tickets were resolved and first answered.
+    index("tickets_resolved_at_idx").on(t.resolvedAt),
+    index("tickets_first_response_at_idx").on(t.firstResponseAt),
     // GIN indexes make filtering on any custom field or tag fast (Rule 7).
     index("tickets_custom_gin_idx").using("gin", t.custom),
     index("tickets_tags_gin_idx").using("gin", t.tags),

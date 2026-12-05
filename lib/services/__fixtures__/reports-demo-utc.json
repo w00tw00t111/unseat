@@ -1,0 +1,655 @@
+{
+ "_note": "Report results on the demo history (seedDemoHistory) with the clock fixed at 2026-01-15T15:00:00Z, the last 30 days, org time zone UTC. Produced by lib/services/reports.ts as of commit 2a63451 and kept so later changes to the queries can be checked against it.",
+ "overview": {
+  "created": 61,
+  "resolved": 58,
+  "firstResponse": {
+   "median": 5568.367,
+   "p90": 41739.775,
+   "n": 61
+  },
+  "resolution": {
+   "median": 31722.0325,
+   "p90": 187843.0198,
+   "n": 58
+  },
+  "deflection": {
+   "numerator": 21,
+   "denominator": 58,
+   "rate": 0.3620689655172414
+  },
+  "reopen": {
+   "numerator": 6,
+   "denominator": 58,
+   "rate": 0.10344827586206896
+  },
+  "sla": {
+   "firstResponse": {
+    "numerator": 54,
+    "denominator": 61,
+    "rate": 0.8852459016393442
+   },
+   "resolution": {
+    "numerator": 49,
+    "denominator": 63,
+    "rate": 0.7777777777777778
+   }
+  }
+ },
+ "volume": {
+  "interval": "day",
+  "points": [
+   {
+    "bucket": "2025-12-16",
+    "created": 0,
+    "resolved": 2
+   },
+   {
+    "bucket": "2025-12-17",
+    "created": 4,
+    "resolved": 5
+   },
+   {
+    "bucket": "2025-12-18",
+    "created": 3,
+    "resolved": 2
+   },
+   {
+    "bucket": "2025-12-19",
+    "created": 2,
+    "resolved": 3
+   },
+   {
+    "bucket": "2025-12-20",
+    "created": 1,
+    "resolved": 2
+   },
+   {
+    "bucket": "2025-12-21",
+    "created": 3,
+    "resolved": 1
+   },
+   {
+    "bucket": "2025-12-22",
+    "created": 3,
+    "resolved": 3
+   },
+   {
+    "bucket": "2025-12-23",
+    "created": 2,
+    "resolved": 3
+   },
+   {
+    "bucket": "2025-12-24",
+    "created": 4,
+    "resolved": 2
+   },
+   {
+    "bucket": "2025-12-25",
+    "created": 4,
+    "resolved": 2
+   },
+   {
+    "bucket": "2025-12-26",
+    "created": 4,
+    "resolved": 3
+   },
+   {
+    "bucket": "2025-12-27",
+    "created": 3,
+    "resolved": 5
+   },
+   {
+    "bucket": "2025-12-28",
+    "created": 1,
+    "resolved": 3
+   },
+   {
+    "bucket": "2025-12-29",
+    "created": 2,
+    "resolved": 2
+   },
+   {
+    "bucket": "2025-12-30",
+    "created": 2,
+    "resolved": 3
+   },
+   {
+    "bucket": "2025-12-31",
+    "created": 2,
+    "resolved": 1
+   },
+   {
+    "bucket": "2026-01-01",
+    "created": 3,
+    "resolved": 3
+   },
+   {
+    "bucket": "2026-01-02",
+    "created": 1,
+    "resolved": 4
+   },
+   {
+    "bucket": "2026-01-03",
+    "created": 2,
+    "resolved": 3
+   },
+   {
+    "bucket": "2026-01-04",
+    "created": 1,
+    "resolved": 0
+   },
+   {
+    "bucket": "2026-01-05",
+    "created": 0,
+    "resolved": 1
+   },
+   {
+    "bucket": "2026-01-06",
+    "created": 2,
+    "resolved": 0
+   },
+   {
+    "bucket": "2026-01-07",
+    "created": 0,
+    "resolved": 2
+   },
+   {
+    "bucket": "2026-01-08",
+    "created": 1,
+    "resolved": 2
+   },
+   {
+    "bucket": "2026-01-09",
+    "created": 3,
+    "resolved": 1
+   },
+   {
+    "bucket": "2026-01-10",
+    "created": 1,
+    "resolved": 2
+   },
+   {
+    "bucket": "2026-01-11",
+    "created": 1,
+    "resolved": 2
+   },
+   {
+    "bucket": "2026-01-12",
+    "created": 1,
+    "resolved": 1
+   },
+   {
+    "bucket": "2026-01-13",
+    "created": 2,
+    "resolved": 0
+   },
+   {
+    "bucket": "2026-01-14",
+    "created": 2,
+    "resolved": 0
+   },
+   {
+    "bucket": "2026-01-15",
+    "created": 1,
+    "resolved": 1
+   }
+  ]
+ },
+ "workload": [
+  {
+   "name": "Sam Rivera",
+   "open": 4,
+   "resolved": 15
+  },
+  {
+   "name": "Mia Okafor",
+   "open": 3,
+   "resolved": 18
+  },
+  {
+   "name": "Unassigned",
+   "open": 0,
+   "resolved": 25
+  }
+ ],
+ "aiCost": {
+  "models": [
+   {
+    "provider": "anthropic",
+    "model": "claude-haiku-5-5",
+    "runs": 167,
+    "inputTokens": 228629,
+    "outputTokens": 34255,
+    "costUsd": 0.0399904
+   },
+   {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "runs": 16,
+    "inputTokens": 46070,
+    "outputTokens": 7228,
+    "costUsd": 0.16442
+   }
+  ],
+  "totalUsd": 0.20441040000000002,
+  "unpricedModels": []
+ },
+ "byCategory": {
+  "groupBy": "category",
+  "groupLabel": "Category",
+  "rows": [
+   {
+    "group": "Access",
+    "label": "Access",
+    "created": 20,
+    "open": 1,
+    "resolved": 19,
+    "aiResolved": 10,
+    "firstResponseMedian": 265.3515,
+    "resolutionMedian": 286.992,
+    "slaBreaches": 5,
+    "slaFirstResponse": {
+     "numerator": 18,
+     "denominator": 20,
+     "rate": 0.9
+    },
+    "slaResolution": {
+     "numerator": 16,
+     "denominator": 20,
+     "rate": 0.8
+    }
+   },
+   {
+    "group": "Network",
+    "label": "Network",
+    "created": 15,
+    "open": 1,
+    "resolved": 15,
+    "aiResolved": 6,
+    "firstResponseMedian": 3542.901,
+    "resolutionMedian": 30545.127,
+    "slaBreaches": 7,
+    "slaFirstResponse": {
+     "numerator": 13,
+     "denominator": 15,
+     "rate": 0.8666666666666667
+    },
+    "slaResolution": {
+     "numerator": 11,
+     "denominator": 16,
+     "rate": 0.6875
+    }
+   },
+   {
+    "group": "Email",
+    "label": "Email",
+    "created": 11,
+    "open": 1,
+    "resolved": 11,
+    "aiResolved": 3,
+    "firstResponseMedian": 7586.368,
+    "resolutionMedian": 32812.896,
+    "slaBreaches": 0,
+    "slaFirstResponse": {
+     "numerator": 11,
+     "denominator": 11,
+     "rate": 1
+    },
+    "slaResolution": {
+     "numerator": 11,
+     "denominator": 11,
+     "rate": 1
+    }
+   },
+   {
+    "group": "Hardware",
+    "label": "Hardware",
+    "created": 6,
+    "open": 1,
+    "resolved": 5,
+    "aiResolved": 0,
+    "firstResponseMedian": 17739.5795,
+    "resolutionMedian": 107815.04,
+    "slaBreaches": 6,
+    "slaFirstResponse": {
+     "numerator": 3,
+     "denominator": 6,
+     "rate": 0.5
+    },
+    "slaResolution": {
+     "numerator": 3,
+     "denominator": 6,
+     "rate": 0.5
+    }
+   },
+   {
+    "group": "Software",
+    "label": "Software",
+    "created": 5,
+    "open": 2,
+    "resolved": 3,
+    "aiResolved": 0,
+    "firstResponseMedian": 16371.352,
+    "resolutionMedian": 98296.366,
+    "slaBreaches": 0,
+    "slaFirstResponse": {
+     "numerator": 5,
+     "denominator": 5,
+     "rate": 1
+    },
+    "slaResolution": {
+     "numerator": 3,
+     "denominator": 4,
+     "rate": 0.75
+    }
+   },
+   {
+    "group": "Printing",
+    "label": "Printing",
+    "created": 4,
+    "open": 1,
+    "resolved": 5,
+    "aiResolved": 2,
+    "firstResponseMedian": 1821.243,
+    "resolutionMedian": 49813.598,
+    "slaBreaches": 1,
+    "slaFirstResponse": {
+     "numerator": 4,
+     "denominator": 4,
+     "rate": 1
+    },
+    "slaResolution": {
+     "numerator": 5,
+     "denominator": 6,
+     "rate": 0.8333333333333334
+    }
+   }
+  ]
+ },
+ "byPriority": {
+  "groupBy": "priority",
+  "groupLabel": "Priority",
+  "rows": [
+   {
+    "group": "normal",
+    "label": "normal",
+    "created": 32,
+    "open": 4,
+    "resolved": 29,
+    "aiResolved": 11,
+    "firstResponseMedian": 6336.6875,
+    "resolutionMedian": 15760.947,
+    "slaBreaches": 3,
+    "slaFirstResponse": {
+     "numerator": 31,
+     "denominator": 32,
+     "rate": 0.96875
+    },
+    "slaResolution": {
+     "numerator": 27,
+     "denominator": 31,
+     "rate": 0.8709677419354839
+    }
+   },
+   {
+    "group": "high",
+    "label": "high",
+    "created": 18,
+    "open": 1,
+    "resolved": 18,
+    "aiResolved": 6,
+    "firstResponseMedian": 5042.2355,
+    "resolutionMedian": 43182.2245,
+    "slaBreaches": 10,
+    "slaFirstResponse": {
+     "numerator": 14,
+     "denominator": 18,
+     "rate": 0.7777777777777778
+    },
+    "slaResolution": {
+     "numerator": 13,
+     "denominator": 19,
+     "rate": 0.6842105263157895
+    }
+   },
+   {
+    "group": "urgent",
+    "label": "urgent",
+    "created": 7,
+    "open": 1,
+    "resolved": 6,
+    "aiResolved": 2,
+    "firstResponseMedian": 12392.727,
+    "resolutionMedian": 65786.8315,
+    "slaBreaches": 5,
+    "slaFirstResponse": {
+     "numerator": 5,
+     "denominator": 7,
+     "rate": 0.7142857142857143
+    },
+    "slaResolution": {
+     "numerator": 4,
+     "denominator": 7,
+     "rate": 0.5714285714285714
+    }
+   },
+   {
+    "group": "low",
+    "label": "low",
+    "created": 4,
+    "open": 1,
+    "resolved": 5,
+    "aiResolved": 2,
+    "firstResponseMedian": 1821.243,
+    "resolutionMedian": 49813.598,
+    "slaBreaches": 1,
+    "slaFirstResponse": {
+     "numerator": 4,
+     "denominator": 4,
+     "rate": 1
+    },
+    "slaResolution": {
+     "numerator": 5,
+     "denominator": 6,
+     "rate": 0.8333333333333334
+    }
+   }
+  ]
+ },
+ "byDevice": {
+  "groupBy": "custom.device_type",
+  "groupLabel": "Device type",
+  "rows": [
+   {
+    "group": "laptop",
+    "label": "Laptop",
+    "created": 34,
+    "open": 3,
+    "resolved": 33,
+    "aiResolved": 11,
+    "firstResponseMedian": 7063.969,
+    "resolutionMedian": 30545.127,
+    "slaBreaches": 15,
+    "slaFirstResponse": {
+     "numerator": 28,
+     "denominator": 34,
+     "rate": 0.8235294117647058
+    },
+    "slaResolution": {
+     "numerator": 25,
+     "denominator": 35,
+     "rate": 0.7142857142857143
+    }
+   },
+   {
+    "group": "phone",
+    "label": "Phone",
+    "created": 10,
+    "open": 0,
+    "resolved": 10,
+    "aiResolved": 6,
+    "firstResponseMedian": 265.3515,
+    "resolutionMedian": 301.3515,
+    "slaBreaches": 1,
+    "slaFirstResponse": {
+     "numerator": 10,
+     "denominator": 10,
+     "rate": 1
+    },
+    "slaResolution": {
+     "numerator": 9,
+     "denominator": 10,
+     "rate": 0.9
+    }
+   },
+   {
+    "group": "desktop",
+    "label": "Desktop",
+    "created": 6,
+    "open": 1,
+    "resolved": 5,
+    "aiResolved": 2,
+    "firstResponseMedian": 16764.049,
+    "resolutionMedian": 48614.637,
+    "slaBreaches": 2,
+    "slaFirstResponse": {
+     "numerator": 5,
+     "denominator": 6,
+     "rate": 0.8333333333333334
+    },
+    "slaResolution": {
+     "numerator": 5,
+     "denominator": 6,
+     "rate": 0.8333333333333334
+    }
+   },
+   {
+    "group": null,
+    "label": "(none)",
+    "created": 5,
+    "open": 2,
+    "resolved": 3,
+    "aiResolved": 0,
+    "firstResponseMedian": 16371.352,
+    "resolutionMedian": 98296.366,
+    "slaBreaches": 0,
+    "slaFirstResponse": {
+     "numerator": 5,
+     "denominator": 5,
+     "rate": 1
+    },
+    "slaResolution": {
+     "numerator": 3,
+     "denominator": 4,
+     "rate": 0.75
+    }
+   },
+   {
+    "group": "printer",
+    "label": "Printer",
+    "created": 4,
+    "open": 1,
+    "resolved": 5,
+    "aiResolved": 2,
+    "firstResponseMedian": 1821.243,
+    "resolutionMedian": 49813.598,
+    "slaBreaches": 1,
+    "slaFirstResponse": {
+     "numerator": 4,
+     "denominator": 4,
+     "rate": 1
+    },
+    "slaResolution": {
+     "numerator": 5,
+     "denominator": 6,
+     "rate": 0.8333333333333334
+    }
+   },
+   {
+    "group": "tablet",
+    "label": "Tablet",
+    "created": 2,
+    "open": 0,
+    "resolved": 2,
+    "aiResolved": 0,
+    "firstResponseMedian": 7441.683,
+    "resolutionMedian": 74690.59349999999,
+    "slaBreaches": 0,
+    "slaFirstResponse": {
+     "numerator": 2,
+     "denominator": 2,
+     "rate": 1
+    },
+    "slaResolution": {
+     "numerator": 2,
+     "denominator": 2,
+     "rate": 1
+    }
+   }
+  ]
+ },
+ "byTag": {
+  "groupBy": "tag",
+  "groupLabel": "Tag",
+  "rows": [
+   {
+    "group": "demo-history",
+    "label": "demo-history",
+    "created": 61,
+    "open": 7,
+    "resolved": 58,
+    "aiResolved": 21,
+    "firstResponseMedian": 5568.367,
+    "resolutionMedian": 31722.0325,
+    "slaBreaches": 19,
+    "slaFirstResponse": {
+     "numerator": 54,
+     "denominator": 61,
+     "rate": 0.8852459016393442
+    },
+    "slaResolution": {
+     "numerator": 49,
+     "denominator": 63,
+     "rate": 0.7777777777777778
+    }
+   }
+  ]
+ },
+ "filtered": {
+  "created": 21,
+  "resolved": 21,
+  "firstResponse": {
+   "median": 9246.481,
+   "p90": 84125.622,
+   "n": 21
+  },
+  "resolution": {
+   "median": 44798.302,
+   "p90": 190716.531,
+   "n": 21
+  },
+  "deflection": {
+   "numerator": 7,
+   "denominator": 21,
+   "rate": 0.3333333333333333
+  },
+  "reopen": {
+   "numerator": 3,
+   "denominator": 21,
+   "rate": 0.14285714285714285
+  },
+  "sla": {
+   "firstResponse": {
+    "numerator": 16,
+    "denominator": 21,
+    "rate": 0.7619047619047619
+   },
+   "resolution": {
+    "numerator": 14,
+    "denominator": 22,
+    "rate": 0.6363636363636364
+   }
+  }
+ }
+}

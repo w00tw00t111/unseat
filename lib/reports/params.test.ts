@@ -37,6 +37,17 @@ describe("parseReportParams", () => {
     expect(hasFieldFilters(parseReportParams({}, NOW).filters)).toBe(false);
   });
 
+  it("starts and ends the days in the organisation's time zone", () => {
+    // 15:30 UTC on Dec 5 is already Dec 6 in Auckland (UTC+13 in summer).
+    const nz = parseReportParams({ range: "7d" }, NOW, "Pacific/Auckland");
+    expect(nz).toMatchObject({ fromDate: "2026-11-30", toDate: "2026-12-06", timeZone: "Pacific/Auckland" });
+    expect(nz.filters).toMatchObject({ from: "2026-11-29T11:00:00.000Z", to: "2026-12-06T11:00:00.000Z" });
+    // New York is UTC-5 in December.
+    const ny = parseReportParams({ range: "custom", from: "2026-10-01", to: "2026-10-31" }, NOW, "America/New_York");
+    // October 1 is still daylight saving time (UTC-4); November 1 ends it at 02:00, so midnight is UTC-4 too.
+    expect(ny.filters).toMatchObject({ from: "2026-10-01T04:00:00.000Z", to: "2026-11-01T04:00:00.000Z" });
+  });
+
   it("round-trips through reportQuery", () => {
     const p = parseReportParams({ range: "custom", from: "2026-10-01", to: "2026-10-31", status: "open", "cf.device_type": "laptop" }, NOW);
     const again = parseReportParams(Object.fromEntries(new URLSearchParams(reportQuery(p))), NOW);
@@ -63,5 +74,34 @@ describe("formatting", () => {
     expect(niceTicks(18)).toEqual([0, 5, 10, 15, 20]);
     expect(niceTicks(0)).toEqual([0, 1]);
     expect(niceTicks(1)).toEqual([0, 1]);
+  });
+});
+
+describe("values and axes in any unit", () => {
+  it("formats each unit", async () => {
+    const { formatValue } = await import("./format");
+    expect(formatValue("count", 1284)).toBe("1,284");
+    expect(formatValue("duration", 5400)).toBe("1.5h");
+    expect(formatValue("percent", 0.5)).toBe("50%");
+    expect(formatValue("usd", 0.0024)).toBe("$0.0024");
+    expect(formatValue("percent", null)).toBe("–");
+  });
+
+  it("steps axes in whole units", async () => {
+    const { axisTicks } = await import("./format");
+    expect(axisTicks("duration", 5 * 3600).map((t) => t.label)).toEqual(["0", "2h", "4h", "6h"]);
+    expect(axisTicks("duration", 50 * 60).map((t) => t.label)).toEqual(["0", "20m", "40m", "60m"]);
+    expect(axisTicks("percent", 0.42).map((t) => t.label)).toEqual(["0%", "20%", "40%", "60%"]);
+    expect(axisTicks("count", 7).map((t) => t.value)).toEqual([0, 2, 4, 6, 8]);
+    expect(axisTicks("count", 24_000).map((t) => t.label)).toEqual(["0", "10K", "20K", "30K"]);
+  });
+});
+
+describe("formatDayRange", () => {
+  it("shows the year once when both days share it", async () => {
+    const { formatDayRange } = await import("./format");
+    expect(formatDayRange("2026-11-05", "2026-12-04")).toBe("Nov 5 – Dec 4, 2026");
+    expect(formatDayRange("2025-12-20", "2026-01-03")).toBe("Dec 20, 2025 – Jan 3, 2026");
+    expect(formatDayRange("2026-12-05", "2026-12-05")).toBe("Dec 5, 2026");
   });
 });

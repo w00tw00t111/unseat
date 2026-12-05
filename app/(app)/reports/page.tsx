@@ -49,7 +49,7 @@ function exportHref(p: ReportParams, report: string) {
 
 function formatRange(p: ReportParams) {
   const fmt = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
-  return `${fmt(p.fromDate)} – ${fmt(p.toDate)} (UTC)`;
+  return `${fmt(p.fromDate)} – ${fmt(p.toDate)} (${p.timeZone.replace(/_/g, " ")})`;
 }
 
 const one = (v: unknown) => (Array.isArray(v) ? String(v[0] ?? "") : typeof v === "string" ? v : "");
@@ -58,7 +58,8 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
   await connection();
   const { actor } = await requireStaff();
   const raw = await searchParams;
-  const params = parseReportParams(raw);
+  // Days start at midnight in the organisation's time zone (Settings).
+  const params = parseReportParams(raw, undefined, await reports.reportTimeZone(actor));
 
   const [allFields, assignees, categories] = await Promise.all([
     reports.listReportFields(actor),

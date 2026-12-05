@@ -5,7 +5,9 @@
 // Filters live in the URL so a report can be bookmarked or shared, and the
 // page works as a plain GET form without JavaScript.
 
+import type { FieldFilters } from "@/lib/reports/sql";
 import type { ReportFilters } from "@/lib/services/reports";
+import { addDays, dayIn, startOfDay } from "@/lib/reports/time";
 
 export const RANGE_PRESETS = [
   { value: "7d", label: "Last 7 days", days: 7 },
@@ -24,11 +26,13 @@ export type ReportParams = {
   /** YYYY-MM-DD, inclusive, as shown in the date inputs. */
   fromDate: string;
   toDate: string;
+  /** The organisation's time zone, where the days start and end. */
+  timeZone: string;
   filters: ReportFilters;
   groupBy: string;
 };
 
-type SearchParams = Record<string, string | string[] | undefined>;
+export type SearchParams = Record<string, string | string[] | undefined>;
 
 const one = (v: string | string[] | undefined): string | undefined => {
   const value = Array.isArray(v) ? v[0] : v;
@@ -37,23 +41,22 @@ const one = (v: string | string[] | undefined): string | undefined => {
 const many = (v: string | string[] | undefined): string[] =>
   (Array.isArray(v) ? v : v ? [v] : []).map((s) => s.trim()).filter(Boolean);
 
-const DAY = 86_400_000;
-const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const validDay = (s: string | undefined) => (s && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) ? s : undefined);
 
 /**
- * Reads the URL. Days are whole UTC days: "Last 30 days" is the 30 days up to
- * and including today. Anything malformed falls back to the default (the
- * service still validates everything it receives).
+ * Reads the URL. Days are whole days in the organisation's time zone: "Last
+ * 30 days" is the 30 days up to and including today. Anything malformed
+ * falls back to the default (the service still validates everything it
+ * receives).
  */
-export function parseReportParams(params: SearchParams, now = Date.now()): ReportParams {
-  const today = isoDay(now);
+export function parseReportParams(params: SearchParams, now = Date.now(), timeZone = "UTC"): ReportParams {
+  const today = dayIn(timeZone, now);
   let range = (one(params.range) ?? "30d") as RangePreset;
   let fromDate: string;
   let toDate = today;
   const preset = RANGE_PRESETS.find((p) => p.value === range);
   if (preset) {
-    fromDate = isoDay(Date.parse(today) - (preset.days - 1) * DAY);
+    fromDate = addDays(today, -(preset.days - 1));
   } else {
     const from = validDay(one(params.from));
     const to = validDay(one(params.to));
@@ -63,15 +66,23 @@ export function parseReportParams(params: SearchParams, now = Date.now()): Repor
       toDate = to;
     } else {
       range = "30d";
-      fromDate = isoDay(Date.parse(today) - 29 * DAY);
+      fromDate = addDays(today, -29);
     }
   }
 
   const filters: ReportFilters = {
-    from: `${fromDate}T00:00:00.000Z`,
+    from: startOfDay(fromDate, timeZone),
     // The end is exclusive: midnight after the last day.
-    to: new Date(Date.parse(toDate) + DAY).toISOString(),
+    to: startOfDay(addDays(toDate, 1), timeZone),
   };
+  Object.assign(filters, parseFieldFilters(params));
+
+  return { range, fromDate, toDate, timeZone, filters, groupBy: one(params.groupBy) ?? "category" };
+}
+
+/** The field filters in a URL (?priority=high&assignee=none&cf.device_type=laptop...). */
+export function parseFieldFilters(params: SearchParams): FieldFilters {
+  const filters: FieldFilters = {};
   for (const key of LIST_FILTERS) {
     const values = many(params[key]);
     if (values.length) (filters as Record<string, unknown>)[key] = values;
@@ -87,8 +98,17 @@ export function parseReportParams(params: SearchParams, now = Date.now()): Repor
     if (values.length) custom[key.slice(CUSTOM_PREFIX.length)] = values.length === 1 ? values[0] : values;
   }
   if (Object.keys(custom).length) filters.custom = custom;
+  return filters;
+}
 
-  return { range, fromDate, toDate, filters, groupBy: one(params.groupBy) ?? "category" };
+/** Writes field filters into a URL query, the same names parseFieldFilters reads. */
+export function appendFieldFilters(q: URLSearchParams, f: FieldFilters): void {
+  for (const key of LIST_FILTERS) for (const v of (f[key] as string[] | undefined) ?? []) q.append(key, v);
+  for (const v of f.assigneeId ?? []) q.append("assignee", v);
+  if (f.tag) q.set("tag", f.tag);
+  for (const [key, value] of Object.entries(f.custom ?? {})) {
+    for (const v of Array.isArray(value) ? value : [value]) q.append(`${CUSTOM_PREFIX}${key}`, String(v));
+  }
 }
 
 /** The URL query for a set of params (used for links that keep the current filters). */
@@ -99,12 +119,7 @@ export function reportQuery(p: ReportParams, extra: Record<string, string> = {})
     q.set("from", p.fromDate);
     q.set("to", p.toDate);
   }
-  for (const key of LIST_FILTERS) for (const v of (p.filters[key] as string[] | undefined) ?? []) q.append(key, v);
-  for (const v of p.filters.assigneeId ?? []) q.append("assignee", v);
-  if (p.filters.tag) q.set("tag", p.filters.tag);
-  for (const [key, value] of Object.entries(p.filters.custom ?? {})) {
-    for (const v of Array.isArray(value) ? value : [value]) q.append(`${CUSTOM_PREFIX}${key}`, String(v));
-  }
+  appendFieldFilters(q, p.filters);
   q.set("groupBy", p.groupBy);
   for (const [k, v] of Object.entries(extra)) q.set(k, v);
   return q.toString();
