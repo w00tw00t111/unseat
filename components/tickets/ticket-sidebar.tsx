@@ -18,7 +18,11 @@ import type { TicketDto } from "@/lib/services/tickets";
 import { cn } from "@/lib/utils";
 import { PRIORITY_LABEL, STATUS_LABEL } from "./chips";
 
-export type SidebarField = FieldDefForSchema & { description: string | null; requiredToResolve: boolean };
+export type SidebarField = FieldDefForSchema & {
+  description: string | null;
+  requiredToResolve: boolean;
+  requiredForAgents: boolean;
+};
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -164,9 +168,11 @@ export function TicketSidebar({
             <div key={field.key} className="grid gap-1.5">
               <Label htmlFor={`cf-${field.key}`}>
                 {field.label}
-                {field.requiredToResolve && (
+                {field.requiredToResolve ? (
                   <span className="ml-1 text-[0.72rem] text-muted-foreground">(needed to resolve)</span>
-                )}
+                ) : field.requiredForAgents ? (
+                  <span className="ml-1 text-[0.72rem] text-muted-foreground">(required)</span>
+                ) : null}
               </Label>
               <FieldInput
                 id={`cf-${field.key}`}

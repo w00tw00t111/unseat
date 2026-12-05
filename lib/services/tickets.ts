@@ -358,11 +358,17 @@ export async function list(actor: Actor, input: z.input<typeof ListTicketsInput>
       const values = Array.isArray(raw) ? raw : [raw];
       if (values.length === 0) continue;
       // Containment (@>) and key-exists (?) both use the GIN index on custom.
-      const conditions = values.map((value) =>
-        def.type === "multiselect"
-          ? sql`${tickets.custom} -> ${key} ? ${String(value)}`
-          : sql`${tickets.custom} @> ${JSON.stringify({ [key]: value })}::jsonb`,
-      );
+      const conditions = values.map((value) => {
+        if (def.type === "multiselect") return sql`${tickets.custom} -> ${key} ? ${String(value)}`;
+        if (def.type === "checkbox") {
+          // "No" also matches tickets where the box was never touched.
+          const checked = sql`${tickets.custom} @> ${JSON.stringify({ [key]: true })}::jsonb`;
+          return value === true || value === "true" ? checked : sql`not (${checked})`;
+        }
+        // URLs and forms send numbers as text; stored values are JSON numbers.
+        const typed = (def.type === "number" || def.type === "decimal") && typeof value === "string" ? Number(value) : value;
+        return sql`${tickets.custom} @> ${JSON.stringify({ [key]: typed })}::jsonb`;
+      });
       where.push(or(...conditions)!);
     }
   }

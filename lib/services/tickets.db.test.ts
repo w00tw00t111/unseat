@@ -287,4 +287,22 @@ describe("tickets service", () => {
     const laptops = await svc.list(agent, { custom: { device_type: "laptop" }, search: "coffee" });
     expect(laptops.items).toHaveLength(1);
   });
+
+  it("filters checkbox fields (No includes untouched) and numbers sent as text", async () => {
+    await db.insert(fieldDefinitions).values([
+      { key: "vip", label: "VIP", type: "checkbox" },
+      { key: "seats", label: "Seats", type: "number" },
+    ]);
+    const vip = await newTicket("CEO laptop", "ceo@acme-robotics.example");
+    await svc.update(agent, { number: vip.number, custom: { vip: true, seats: 12 } });
+    const untouched = await newTicket("Mouse broken", "ivy@acme-robotics.example");
+
+    const yes = await svc.list(agent, { view: "all", custom: { vip: "true" }, limit: 100 });
+    expect(yes.items.map((t) => t.number)).toEqual([vip.number]);
+    const no = await svc.list(agent, { view: "all", custom: { vip: "false" }, limit: 100 });
+    expect(no.items.map((t) => t.number)).toContain(untouched.number);
+    expect(no.items.map((t) => t.number)).not.toContain(vip.number);
+    const seats = await svc.list(agent, { view: "all", custom: { seats: "12" }, limit: 100 });
+    expect(seats.items.map((t) => t.number)).toEqual([vip.number]);
+  });
 });

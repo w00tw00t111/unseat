@@ -61,6 +61,7 @@ export default async function TicketPage({ params }: PageProps<"/tickets/[number
     options: d.options,
     description: d.description,
     requiredToResolve: d.requiredToResolve,
+    requiredForAgents: d.requiredForAgents,
   }));
   const people = Object.fromEntries(assignees.map((a) => [a.id, a.name]));
   const customChips = fields

@@ -50,10 +50,17 @@ export default async function TicketsPage({ searchParams }: PageProps<"/tickets"
     tickets.listAssignees(actor),
     getSetting("org"),
   ]);
-  // Dropdown and multi-select fields get a filter each (Rule 7).
-  const filterFields = fields
-    .filter((f) => f.type === "dropdown" || f.type === "multiselect")
-    .map((f) => ({ key: f.key, label: f.label, options: f.options }));
+  // Fields with a fixed set of values get an inbox filter each (Rule 7).
+  // Free-form fields (text, numbers, dates, links) are filterable through
+  // the service and API, but get no control here, to keep the bar short.
+  const filterFields = fields.flatMap((f) => {
+    if (f.type === "dropdown" || f.type === "multiselect") return [{ key: f.key, label: f.label, options: f.options }];
+    if (f.type === "checkbox") {
+      return [{ key: f.key, label: f.label, options: [{ value: "true", label: "Yes" }, { value: "false", label: "No" }] }];
+    }
+    if (f.type === "agent") return [{ key: f.key, label: f.label, options: assignees.map((a) => ({ value: a.id, label: a.name })) }];
+    return [];
+  });
   const custom: Record<string, string> = {};
   for (const field of filterFields) {
     const value = one(params[`cf.${field.key}`]);
