@@ -1,0 +1,296 @@
+/* The public landing page's own styles: the hero ground and the small motion
+   layer. Everything else on the page is Tailwind with the app's colour tokens,
+   so the page and the product screenshots share one palette.
+
+   Every animation here is CSS, so the page ships no script for motion, and
+   each one stops for people who ask their system for reduced motion. */
+
+.landing {
+  /* One curve for everything that enters or responds: fast start, soft stop. */
+  --ease-enter: cubic-bezier(0.23, 1, 0.32, 1);
+}
+/* Same typefaces as the app (loaded once in app/layout.tsx), so the page and
+   the screenshots read as one product and no extra font files download. */
+.landing h1 {
+  letter-spacing: -0.035em;
+}
+.landing code,
+.landing .mono {
+  font-family: var(--font-mono);
+}
+
+/* Anchored sections stop below the sticky bar instead of under it. */
+.landing section[id] {
+  scroll-margin-top: 4.5rem;
+}
+
+/* ---------- Hero ground ----------
+   Drawn on the hero section itself (a pseudo-element), under its content.
+   A soft glow of the accent at the top and a faint dot grid that fades out
+   downwards. It gives the first screen depth without a picture competing
+   with the product screenshot. */
+.landing-ground::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(60% 55% at 70% 0%, color-mix(in oklab, var(--primary) 14%, transparent), transparent 70%),
+    radial-gradient(circle at 1px 1px, color-mix(in oklab, var(--foreground) 14%, transparent) 1px, transparent 1.5px) 0 0 / 22px 22px;
+  mask-image: linear-gradient(to bottom, black 0%, black 45%, transparent 95%);
+}
+.dark .landing-ground::before {
+  background:
+    radial-gradient(60% 55% at 70% 0%, color-mix(in oklab, #5b8cff 18%, transparent), transparent 70%),
+    radial-gradient(circle at 1px 1px, color-mix(in oklab, var(--foreground) 12%, transparent) 1px, transparent 1.5px) 0 0 / 22px 22px;
+}
+
+/* ---------- Hero entrance ----------
+   The hero's parts rise into place once, one after another, so the eye
+   reads them in order: headline, line, buttons, then the product. */
+@keyframes landing-enter {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+.landing [data-enter] > * {
+  animation: landing-enter 700ms var(--ease-enter) both;
+}
+.landing [data-enter] > :nth-child(2) {
+  animation-delay: 80ms;
+}
+.landing [data-enter] > :nth-child(3) {
+  animation-delay: 160ms;
+}
+.landing [data-enter] > :nth-child(4) {
+  animation-delay: 240ms;
+}
+.landing [data-enter-late] {
+  animation: landing-enter 900ms var(--ease-enter) 260ms both;
+}
+
+/* ---------- Hover and press ----------
+   Links underline by drawing the line from the left, buttons press in, and
+   pictures inside a frame zoom a touch on hover. Hover effects only apply
+   on devices that really hover, so a tap on a phone never leaves them stuck. */
+.landing-link {
+  background: linear-gradient(currentColor, currentColor) 0 100% / 0 1px no-repeat;
+  transition: background-size 250ms var(--ease-enter);
+}
+.landing-press {
+  transition:
+    transform 160ms var(--ease-enter),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
+}
+.landing-press:active {
+  transform: scale(0.97);
+}
+.landing-zoom img {
+  transition: transform 500ms var(--ease-enter);
+}
+@media (hover: hover) and (pointer: fine) {
+  .landing-link:hover {
+    background-size: 100% 1px;
+  }
+  .landing-zoom:hover img {
+    transform: scale(1.025);
+  }
+}
+
+/* ---------- The triage card loop ----------
+   The card over the hero screenshot replays what the AI does to a new
+   ticket: each row lights up in turn as its value is set, then the card
+   rests and starts again. Every row stays readable the whole time; only the
+   highlight moves. One cycle is 8 seconds, and the checkbox pauses it. */
+@keyframes triage-set {
+  0%,
+  100% {
+    background-color: var(--muted);
+    box-shadow: inset 0 0 0 1px transparent;
+  }
+  6%,
+  14% {
+    background-color: color-mix(in oklab, var(--primary) 12%, var(--muted));
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--primary) 45%, transparent);
+  }
+  24% {
+    background-color: var(--muted);
+    box-shadow: inset 0 0 0 1px transparent;
+  }
+}
+@keyframes triage-tick {
+  0%,
+  5% {
+    opacity: 0.25;
+    transform: scale(0.6);
+  }
+  10%,
+  92% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0.25;
+    transform: scale(0.6);
+  }
+}
+.triage-row {
+  animation: triage-set 8s var(--ease-enter) infinite;
+}
+.triage-tick {
+  animation: triage-tick 8s var(--ease-enter) infinite both;
+}
+.triage-row:nth-child(2),
+.triage-row:nth-child(2) .triage-tick {
+  animation-delay: 0.9s;
+}
+.triage-row:nth-child(3),
+.triage-row:nth-child(3) .triage-tick {
+  animation-delay: 1.8s;
+}
+.triage-row:nth-child(4),
+.triage-row:nth-child(4) .triage-tick {
+  animation-delay: 2.7s;
+}
+.triage-row:nth-child(5),
+.triage-row:nth-child(5) .triage-tick {
+  animation-delay: 3.6s;
+}
+.triage-card:has(.triage-pause:checked) :is(.triage-row, .triage-tick, .triage-dot) {
+  animation-play-state: paused;
+}
+@keyframes triage-dot {
+  50% {
+    opacity: 0.35;
+  }
+}
+.triage-dot {
+  animation: triage-dot 1.4s ease-in-out infinite;
+}
+
+/* ---------- Lanes diagram ----------
+   Small dots run along each line, input to triage to the three outcomes,
+   so the diagram reads as a flow. */
+@keyframes lane-flow {
+  to {
+    stroke-dashoffset: -48;
+  }
+}
+.lane-pulse {
+  stroke-dasharray: 2 46;
+  stroke-linecap: round;
+  animation: lane-flow 2.4s linear infinite;
+}
+.lane-pulse:nth-of-type(2) {
+  animation-delay: -0.8s;
+}
+.lane-pulse:nth-of-type(3) {
+  animation-delay: -1.6s;
+}
+
+/* ---------- The deploy section opening ----------
+   iris-reveal.tsx sets data-iris="closed" on the section while it is still
+   below the screen, and "open" once it scrolls in: a disc widens from the
+   centre of the inset panel, then the words fade in after it, so no word is
+   ever cut by the edge. */
+.iris-panel::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: #1f2de6;
+}
+.dark .iris-panel::before {
+  background: #1a2385;
+}
+.iris-panel::after {
+  content: "";
+  position: absolute;
+  inset: 0.75rem;
+  border-radius: 1.75rem;
+  background: var(--background);
+  transition: clip-path 900ms var(--ease-enter);
+}
+@media (min-width: 40rem) {
+  .iris-panel::after {
+    inset: 1.25rem;
+  }
+}
+.iris-panel[data-iris="closed"]::after {
+  clip-path: circle(0% at 50% 50%);
+}
+.iris-panel[data-iris="open"]::after {
+  clip-path: circle(75% at 50% 50%);
+}
+.iris-content {
+  transition:
+    opacity 500ms ease,
+    transform 500ms var(--ease-enter);
+}
+[data-iris="closed"] .iris-content {
+  opacity: 0;
+  transform: translateY(10px);
+}
+[data-iris="open"] .iris-content {
+  transition-delay: 550ms;
+}
+/* Opened by keyboard focus: no animation, the focused link shows at once. */
+[data-iris="shown"].iris-panel::after,
+[data-iris="shown"] .iris-content {
+  transition: none;
+}
+
+/* ---------- Questions ----------
+   The chevron turns when an answer opens. */
+.landing details > summary {
+  list-style: none;
+}
+.landing details > summary::-webkit-details-marker {
+  display: none;
+}
+.landing details .chevron {
+  transition: transform 200ms var(--ease-enter);
+}
+.landing details[open] .chevron {
+  transform: rotate(45deg);
+}
+
+/* Body copy one step darker than the app's muted grey: the app uses that
+   grey for small labels, but long marketing sentences need more contrast. */
+.landing .text-muted-foreground:not(:hover) {
+  color: #444a55;
+}
+.dark .landing .text-muted-foreground:not(:hover) {
+  color: #b3b6bc;
+}
+
+/* A clear focus ring on every link and control, for keyboard users. */
+.landing :is(a, summary, button):focus-visible,
+.landing label:has(:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* People who ask for less motion get the finished state straight away. */
+@media (prefers-reduced-motion: reduce) {
+  .landing [data-enter] > *,
+  .landing [data-enter-late],
+  .triage-row,
+  .triage-tick,
+  .triage-dot,
+  .lane-pulse {
+    animation: none !important;
+  }
+  .lane-pulse {
+    display: none;
+  }
+  .landing-zoom img,
+  .landing-link,
+  .iris-panel::after,
+  .iris-content,
+  .landing details .chevron {
+    transition: none;
+  }
+}
