@@ -1,7 +1,8 @@
 // Workflows, SLAs, business calendars, the background job queue, agent
 // notifications, and API keys (v1.5).
 
-import { boolean, index, integer, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { id, timestamps } from "./columns";
 import { users } from "./auth";
 import { tickets } from "./tickets";
@@ -39,9 +40,18 @@ export const workflowRuns = pgTable(
     error: text("error"),
     // Workflows can trigger workflows; depth stops loops (limit 3).
     depth: integer("depth").notNull().default(0),
+    // What fired the run, and the event it ran for (a message id, an SLA event id).
+    // The unique index below makes a retried job skip rules that already ran.
+    trigger: text("trigger", { enum: WORKFLOW_TRIGGERS }).notNull(),
+    eventKey: text("event_key"),
     ...timestamps(),
   },
-  (t) => [index("workflow_runs_ticket_id_idx").on(t.ticketId, t.createdAt)],
+  (t) => [
+    index("workflow_runs_ticket_id_idx").on(t.ticketId, t.createdAt),
+    uniqueIndex("workflow_runs_event_uidx")
+      .on(t.workflowId, t.ticketId, t.eventKey)
+      .where(sql`${t.eventKey} is not null`),
+  ],
 );
 
 // Business hours used to compute SLA due dates.

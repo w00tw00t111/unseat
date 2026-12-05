@@ -22,6 +22,20 @@
       "when": 1796498478765,
       "tag": "0002_sla_warning_points",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796498588933,
+      "tag": "0003_reporting_views",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796498593286,
+      "tag": "0004_workflow_run_event_key",
+      "breakpoints": true
     }
   ]
 }
