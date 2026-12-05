@@ -7,7 +7,8 @@
 // characters. Leaving the key field empty keeps the saved key.
 
 import { CircleCheck, CircleX, KeyRound, Loader2 } from "lucide-react";
-import { useActionState, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { useActionState, useEffect, useState, useTransition } from "react";
 import type { AiFormState } from "@/app/(app)/settings/ai/actions";
 import { Field, FormMessage, Input } from "@/components/shell/form-controls";
 import { Button } from "@/components/ui/button";
@@ -25,13 +26,22 @@ export function AiSettingsForm({
   saveAction,
   testAction,
   submitLabel = "Save AI settings",
+  nextHref,
 }: {
   initial: AiSettingsView;
   saveAction: SaveAction;
   testAction: TestAction;
   submitLabel?: string;
+  /** Where to go after a successful save (the setup wizard's next step). Stays on the page when unset. */
+  nextHref?: string;
 }) {
   const [state, formAction, pending] = useActionState(saveAction, { error: null, issues: {}, saved: null });
+  const router = useRouter();
+
+  // Navigation is a side effect, so it runs after the render that shows the save.
+  useEffect(() => {
+    if (state.saved && nextHref) router.push(nextHref);
+  }, [state.saved, nextHref, router]);
   const current = state.saved ?? initial;
 
   const [provider, setProvider] = useState<SelectableProvider | "">(initial.provider ?? "");

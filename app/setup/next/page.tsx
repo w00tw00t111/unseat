@@ -56,10 +56,14 @@ export default async function SetupNextPage() {
               saveAction={saveAiSettingsAction}
               testAction={testAiConnectionAction}
               submitLabel="Save and continue"
+              // The wizard's next step is the section below, not another page.
+              nextHref="/setup/next#background-jobs"
             />
           </section>
 
-          <h2 className="mt-10 text-sm">Background jobs and status</h2>
+          <h2 id="background-jobs" className="mt-10 scroll-mt-6 text-sm">
+            Background jobs and status
+          </h2>
           <p className="mt-1 mb-3 text-[0.82rem] leading-snug text-muted-foreground">
             {status.cronSecret
               ? "Background jobs are on."

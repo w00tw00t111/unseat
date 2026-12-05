@@ -1,6 +1,7 @@
-# Runs on every push and pull request. Three jobs:
+# Runs on every push and pull request. Four jobs:
 #   check  - lint, typecheck, unit tests
 #   db     - tests against a real Postgres 16 (migrations from empty, etc.)
+#   e2e    - a real browser against the production build (after check passes)
 #   docker - Rule 2: the image must build and reach /setup
 name: CI
 
@@ -51,6 +52,47 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run test:db
+
+  e2e:
+    needs: check
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: unseat
+          POSTGRES_PASSWORD: unseat
+          POSTGRES_DB: unseat
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U unseat"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      CI: "true"
+      # e2e/serve.mjs creates its own throwaway database on this server.
+      E2E_DATABASE_URL: postgres://unseat:unseat@localhost:5432/unseat
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Install the Chromium browser
+        run: npx playwright install --with-deps chromium
+      - run: npm run e2e
+      # The HTML report, traces and failure screenshots, to see what broke.
+      - name: Upload the test report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 14
 
   docker:
     runs-on: ubuntu-latest
