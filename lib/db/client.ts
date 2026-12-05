@@ -13,7 +13,7 @@ export type Db = PostgresJsDatabase<typeof schema>;
 
 // Reuse one client per server process. In dev, Next.js reloads modules on every
 // change, so we park the client on globalThis to avoid leaking connections.
-const globalForDb = globalThis as unknown as { unseatDb?: Db };
+const globalForDb = globalThis as unknown as { unseatDb?: Db; unseatSql?: postgres.Sql };
 
 export function isDatabaseConfigured(): boolean {
   return Boolean(process.env.DATABASE_URL);
@@ -29,6 +29,18 @@ export function getDb(): Db {
 
   // prepare: false keeps us compatible with poolers like PgBouncer (Neon's pooled URL).
   const client = postgres(url, { max: 10, prepare: false });
+  globalForDb.unseatSql = client;
   globalForDb.unseatDb = drizzle(client, { schema });
   return globalForDb.unseatDb;
+}
+
+/**
+ * Close the shared client and forget it. Tests call this in afterAll so the
+ * test process can exit and the throwaway database can be dropped.
+ */
+export async function closeDb(): Promise<void> {
+  const sql = globalForDb.unseatSql;
+  globalForDb.unseatDb = undefined;
+  globalForDb.unseatSql = undefined;
+  await sql?.end();
 }

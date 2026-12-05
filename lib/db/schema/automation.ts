@@ -105,8 +105,16 @@ export const notifications = pgTable(
       .references(() => tickets.id, { onDelete: "cascade" }),
     type: text("type", { enum: NOTIFICATION_TYPES }).notNull(),
     emailMessageId: text("email_message_id").notNull().unique(),
+    // The unguessable part of the Message-ID, also carried in the Reply-To
+    // address (support+n-<token>@...). Indexed so a reply finds its
+    // notification without scanning (docs/decisions.md D48).
+    replyToken: text("reply_token").unique(),
+    // The email provider's own id for the sent message, for support lookups.
+    providerMessageId: text("provider_message_id"),
     idempotencyKey: text("idempotency_key").notNull().unique(),
     sentAt: timestamp("sent_at", { withTimezone: true }),
+    // Why a notification was not sent (e.g. { skipped: "opted_out" }). Never secrets.
+    meta: jsonb("meta").notNull().default({}),
     ...timestamps(),
   },
   (t) => [index("notifications_ticket_user_idx").on(t.ticketId, t.userId)],

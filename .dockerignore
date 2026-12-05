@@ -1,13 +1,18 @@
+# Only what the image needs goes into the build context. Notes, docs and
+# dotfolders (editor, tooling, git) never do.
 node_modules
 .next
 .next-*
 .data
-.git
-.env*
-!.env.example
 coverage
 test-results
 playwright-report
 docs
 research
-.vercel
+test
+**/*.test.ts
+vitest*.config.ts
+*.md
+!README.md
+.*
+!.npmrc
