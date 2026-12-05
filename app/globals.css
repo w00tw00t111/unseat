@@ -122,18 +122,19 @@
 }
 
 /* Press feedback for every button: a small, fast scale so the interface
-   feels like it heard the click. Hover colours only on real pointers. */
-@layer components {
-  .press {
-    transition:
-      transform 160ms var(--ease-out),
-      background-color 150ms ease,
-      color 150ms ease,
-      border-color 150ms ease;
-  }
-  .press:active:not(:disabled) {
-    transform: scale(0.97);
-  }
+   feels like it heard the click. Left outside any @layer on purpose, so it
+   wins over the button's own "transition-all" and 1px press nudge: one
+   precise motion instead of two stacked ones. */
+.press {
+  transition:
+    transform 160ms var(--ease-out),
+    background-color 150ms ease,
+    color 150ms ease,
+    border-color 150ms ease;
+}
+.press:active:not(:disabled) {
+  transform: scale(0.97);
+  translate: none;
 }
 
 /* Set for one frame while the theme changes (see theme-switcher.tsx). */
