@@ -24,9 +24,11 @@ if (!adminUrl) {
   process.exit(1);
 }
 
-const DB_NAME = "unseat_e2e";
-const DIST = ".next-e2e";
-const DATA = path.resolve(".data/e2e");
+// Everything a run touches is named after its port, so parallel runs never
+// share a database, build folder or outbox.
+const DB_NAME = `unseat_e2e_${port}`;
+const DIST = `.next-e2e-${port}`;
+const DATA = path.resolve(`.data/e2e-${port}`);
 
 // 1. Fresh database, so every run starts from an empty helpdesk.
 const admin = postgres(adminUrl, { max: 1, onnotice: () => {} });

@@ -7,10 +7,13 @@
 
 import { defineConfig, devices } from "@playwright/test";
 
-const PORT = 3100;
+// E2E_PORT lets several people (or CI jobs) run e2e side by side: the port
+// also names the database and build folder (see e2e/serve.mjs).
+const PORT = Number(process.env.E2E_PORT || 3100);
 
 export default defineConfig({
   testDir: "./e2e",
+  outputDir: `test-results/e2e-${PORT}`,
   // One server and one database, so tests run one at a time in a fixed order.
   workers: 1,
   fullyParallel: false,
@@ -31,7 +34,9 @@ export default defineConfig({
     url: `http://localhost:${PORT}/api/health`,
     // Building takes a while, especially the first time.
     timeout: 600_000,
-    reuseExistingServer: !process.env.CI,
+    // Never attach to a server someone else started: it may run other code
+    // against another database.
+    reuseExistingServer: false,
     stdout: "pipe",
   },
 });
