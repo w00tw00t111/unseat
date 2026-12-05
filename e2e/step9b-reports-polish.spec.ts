@@ -47,3 +47,58 @@ test("names the time zone the report days are in", async () => {
   // A fresh install uses UTC until an admin picks a time zone in Settings.
   await expect(page.getByText(/\d{4} – .+\d{4} \(.+\)/).first()).toBeVisible();
 });
+
+test("explains each headline number and compares it with the previous period", async () => {
+  await page.goto("/reports?range=30d");
+  await expect(page.getByText(/^Arrows compare with the previous 30 days, .+\.$/)).toBeVisible();
+
+  // The "i" opens the plain-words definition; Escape closes it.
+  await page.getByRole("button", { name: 'What "Reopen rate" means' }).click();
+  const help = page.getByRole("dialog", { name: "Reopen rate" });
+  await expect(help).toContainText("Of the tickets resolved in the date range, the share that were reopened afterwards.");
+  await page.keyboard.press("Escape");
+  await expect(help).toBeHidden();
+
+  // Every tile says how it moved, or that there's nothing to compare.
+  for (const id of ["stat-created", "stat-first-response", "stat-resolution", "stat-deflection", "stat-reopen", "stat-ai-cost"]) {
+    await expect(page.getByTestId(id)).toContainText(/(Up|Down) \d+( ?%| pts?)|Same as the previous 30 days|Nothing to compare with the previous 30 days/);
+  }
+});
+
+test("sorts the breakdown and links open counts to the inbox", async () => {
+  await page.goto("/reports?groupBy=priority");
+  const table = page.getByTestId("breakdown-table");
+  const open = table.getByRole("columnheader", { name: "Open" });
+  await open.getByRole("button").click();
+  await expect(open).toHaveAttribute("aria-sort", "descending");
+  const counts = async () => (await table.locator("tbody tr td:nth-child(3)").allTextContents()).map(Number);
+  const desc = await counts();
+  expect(desc).toEqual([...desc].sort((a, b) => b - a));
+  await open.getByRole("button").click();
+  await expect(open).toHaveAttribute("aria-sort", "ascending");
+  const asc = await counts();
+  expect(asc).toEqual([...desc].sort((a, b) => a - b));
+
+  // A non-zero Open count goes to those tickets in the inbox.
+  const link = table.getByRole("link", { name: /open: .+ in the inbox$/ }).first();
+  test.skip((await link.count()) === 0, "No open tickets to link to");
+  const href = await link.getAttribute("href");
+  expect(href).toMatch(/^\/tickets\?view=open&priority=(urgent|high|normal|low)$/);
+  await link.click();
+  await expect(page).toHaveURL(href!);
+});
+
+test("folds the field filters away on a phone", async ({ browser }) => {
+  const phone = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await ensureAdmin(phone);
+  await phone.goto("/reports");
+  const toggle = phone.getByRole("button", { name: "Filters", exact: true });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(phone.getByLabel("Priority")).toBeHidden();
+  await toggle.click();
+  await phone.getByLabel("Priority").selectOption("urgent");
+  await expect(phone).toHaveURL(/priority=urgent/);
+  // With a filter set it starts open, and says how many are set.
+  await expect(phone.getByRole("button", { name: "Filters (1)" })).toHaveAttribute("aria-expanded", "true");
+  await phone.close();
+});

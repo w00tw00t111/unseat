@@ -5,7 +5,7 @@
 // a report can be bookmarked or shared. Changing a select submits right away;
 // custom dates submit with the "Apply dates" button.
 
-import { X } from "lucide-react";
+import { ChevronDown, SlidersHorizontal, X } from "lucide-react";
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { Input, Select } from "@/components/shell/form-controls";
@@ -46,8 +46,11 @@ export function ReportFilters({
   const form = useRef<HTMLFormElement>(null);
   const [range, setRange] = useState(values.range);
   const submit = () => form.current?.requestSubmit();
-  const active =
-    values.status || values.priority || values.category || values.assignee || Object.values(values.custom).some(Boolean);
+  const activeCount = [values.status, values.priority, values.category, values.assignee, ...Object.values(values.custom)].filter(Boolean).length;
+  const active = activeCount > 0;
+  // On a phone the field filters fold away behind one button (open when some are set),
+  // so the numbers start on the first screen. From sm up they're always shown.
+  const [fieldsOpen, setFieldsOpen] = useState(active);
   const select = "w-full sm:w-auto sm:min-w-32";
 
   return (
@@ -87,7 +90,19 @@ export function ReportFilters({
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+      <button
+        type="button"
+        aria-expanded={fieldsOpen}
+        aria-controls="report-field-filters"
+        onClick={() => setFieldsOpen((o) => !o)}
+        className={cn(QUIET_BUTTON, "self-start border sm:hidden")}
+      >
+        <SlidersHorizontal aria-hidden className="size-3.5" />
+        {active ? `Filters (${activeCount})` : "Filters"}
+        <ChevronDown aria-hidden className={cn("size-3.5 transition-transform duration-150", fieldsOpen && "rotate-180")} />
+      </button>
+
+      <div id="report-field-filters" className={cn("grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center", fieldsOpen ? "grid" : "hidden")}>
         <label className="sr-only" htmlFor="report-status">Status</label>
         <Select id="report-status" name="status" defaultValue={values.status} onChange={submit} className={select}>
           <option value="">Any status</option>
