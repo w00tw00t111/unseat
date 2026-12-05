@@ -1,0 +1,272 @@
+// The ticket timeline: messages as cards, everything else (status changes,
+// assignments, AI steps, workflow runs) as one quiet line each. Anything the
+// AI wrote or did carries the "AI" badge so it's never mistaken for a person.
+
+import { Bot, CircleDot, GitBranch, Lock, Mail, Paperclip, ShieldAlert, Tag, UserRound } from "lucide-react";
+import type { TimelineItem } from "@/lib/services/tickets";
+import { formatFieldValue, type FieldDefForSchema } from "@/lib/fields/schema";
+import { cn } from "@/lib/utils";
+import { AiBadge, PRIORITY_LABEL, STATUS_LABEL } from "./chips";
+import { EmailBody } from "./email-body";
+import { fullDate } from "./format";
+
+type MessageItem = Extract<TimelineItem, { kind: "message" }>;
+type EventItem = Extract<TimelineItem, { kind: "event" }>;
+
+export type TimelineContext = {
+  fields: FieldDefForSchema[];
+  people: Record<string, string>;
+  /** Email-created tickets were opened by the requester, so they get the credit. */
+  requesterName: string;
+  timeZone: string;
+};
+
+const label = (value: unknown) => (value === null || value === undefined || value === "" ? "none" : String(value));
+
+/** One readable sentence per event, e.g. "changed status from New to Open". */
+function describe(event: EventItem, ctx: TimelineContext): string | null {
+  const person = (id: unknown) => (typeof id === "string" ? (ctx.people[id] ?? "someone") : "nobody");
+  switch (event.type) {
+    case "created":
+      return event.meta.previousTicketNumber
+        ? `opened this ticket (follows up on #${String(event.meta.previousTicketNumber)})`
+        : event.meta.via === "email"
+          ? "emailed support"
+          : "opened this ticket";
+    case "status_changed":
+      return `changed status from ${STATUS_LABEL[event.oldValue as keyof typeof STATUS_LABEL] ?? label(event.oldValue)} to ${STATUS_LABEL[event.newValue as keyof typeof STATUS_LABEL] ?? label(event.newValue)}`;
+    case "assigned":
+      if (event.newValue && event.actorName && person(event.newValue) === event.actorName) return "took this ticket";
+      return event.newValue ? `assigned this to ${person(event.newValue)}` : `unassigned ${person(event.oldValue)}`;
+    case "field_changed": {
+      if (event.field === "priority") {
+        return `changed priority to ${PRIORITY_LABEL[event.newValue as keyof typeof PRIORITY_LABEL] ?? label(event.newValue)}`;
+      }
+      if (event.field === "summary") return event.newValue ? "updated the summary" : "cleared the summary";
+      return `set ${event.field} to ${label(event.newValue)}`;
+    }
+    case "custom_field_changed": {
+      const def = ctx.fields.find((f) => f.key === event.field);
+      const name = def?.label ?? event.field;
+      if (event.newValue === null || event.newValue === undefined) return `cleared ${name}`;
+      return `set ${name} to ${def ? formatFieldValue(def, event.newValue) : label(event.newValue)}`;
+    }
+    case "tag_added":
+      return `added tag ${label(event.newValue)}`;
+    case "tag_removed":
+      return `removed tag ${label(event.oldValue)}`;
+    // "changed status to Resolved" already says it; one line is enough.
+    case "resolved":
+      return null;
+    case "reopened":
+      return event.meta.via === "email" ? "reopened this ticket (the requester replied)" : "reopened this ticket";
+    case "ai_step": {
+      // Changes to the ticket's AI state say what happened and, if given, why.
+      if (event.field === "ai_state") {
+        const why = event.meta.reason ? `: ${label(event.meta.reason)}` : "";
+        if (event.newValue === "skipped") return `skipped this ticket${why}`;
+        if (event.newValue === "failed") return `couldn't process this ticket${why}`;
+        if (event.newValue === "done") return "finished processing";
+        return "started processing";
+      }
+      return `ran ${label(event.meta.step)}${event.meta.status === "error" ? " (failed)" : ""}`;
+    }
+    case "action_proposed":
+      return "proposed an action for approval";
+    case "sla_applied":
+    case "sla_warning":
+    case "sla_breached":
+    case "sla_met":
+    case "sla_paused":
+    case "sla_resumed":
+      return event.type.replace("sla_", "SLA ").replace("_", " ");
+    // Messages are shown as cards; their events would only repeat them.
+    case "message_added":
+      return null;
+    default:
+      return event.type.replaceAll("_", " ");
+  }
+}
+
+function actorName(event: EventItem, ctx: TimelineContext): string {
+  if (event.actorName) return event.actorName;
+  if (event.actorType === "ai") return "AI";
+  if (event.actorType === "workflow") return "A workflow";
+  if (event.actorType === "system") return event.type === "created" && event.meta.via === "email" ? ctx.requesterName : "Unseat";
+  return "Someone";
+}
+
+function EventIcon({ type }: { type: string }) {
+  const className = "size-3.5";
+  if (type.startsWith("tag")) return <Tag aria-hidden className={className} />;
+  if (type === "assigned") return <UserRound aria-hidden className={className} />;
+  return <CircleDot aria-hidden className={className} />;
+}
+
+function EventRow({ event, ctx }: { event: EventItem; ctx: TimelineContext }) {
+  const text = describe(event, ctx);
+  if (!text) return null;
+  return (
+    <li className="flex items-start gap-2.5 py-1.5 pl-1 text-[0.8rem] text-muted-foreground">
+      <span className="mt-0.5 grid size-5 shrink-0 place-items-center text-muted-foreground">
+        <EventIcon type={event.type} />
+      </span>
+      <p className="min-w-0 flex-1 leading-snug">
+        {event.actorType === "ai" && <AiBadge className="mr-1.5 align-[1px]" />}
+        <span className="font-medium text-foreground">{actorName(event, ctx)}</span> {text}
+        <time dateTime={event.createdAt} className="ml-2 whitespace-nowrap text-[0.72rem]">
+          {fullDate(event.createdAt, ctx.timeZone)}
+        </time>
+      </p>
+    </li>
+  );
+}
+
+function AiRunRow({ run }: { run: Extract<TimelineItem, { kind: "ai_run" }> }) {
+  return (
+    <li className="py-1.5 pl-1 text-[0.8rem] text-muted-foreground">
+      <details className="group">
+        <summary className="flex min-h-11 cursor-pointer list-none items-start gap-2.5 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 [&::-webkit-details-marker]:hidden">
+          <span className="mt-0.5 grid size-5 shrink-0 place-items-center">
+            <Bot aria-hidden className="size-3.5" />
+          </span>
+          <span className="min-w-0 flex-1 leading-snug">
+            <AiBadge className="mr-1.5 align-[1px]" />
+            <span className="font-medium text-foreground">{run.step}</span>
+            <span className={cn("ml-1.5", run.status === "error" && "text-destructive")}>
+              {run.status === "ok" ? "done" : run.status}
+            </span>
+            <span className="ml-2 text-[0.72rem] tabular-nums">
+              {run.model} · {(run.latencyMs / 1000).toFixed(1)}s · {run.inputTokens + run.outputTokens} tokens
+            </span>
+            <span className="ml-2 text-[0.72rem] text-link group-open:hidden">Show details</span>
+          </span>
+        </summary>
+        <div className="mt-1.5 ml-7 rounded-lg border bg-background p-3">
+          {run.error && <p className="mb-2 text-destructive">{run.error}</p>}
+          <pre className="max-h-72 overflow-auto font-mono text-[0.72rem] leading-relaxed whitespace-pre-wrap text-foreground">
+            {JSON.stringify(run.output, null, 2)}
+          </pre>
+        </div>
+      </details>
+    </li>
+  );
+}
+
+function WorkflowRow({ run, timeZone }: { run: Extract<TimelineItem, { kind: "workflow_run" }>; timeZone: string }) {
+  return (
+    <li className="flex items-start gap-2.5 py-1.5 pl-1 text-[0.8rem] text-muted-foreground">
+      <span className="mt-0.5 grid size-5 shrink-0 place-items-center">
+        <GitBranch aria-hidden className="size-3.5" />
+      </span>
+      <p className="min-w-0 flex-1 leading-snug">
+        Workflow <span className="font-medium text-foreground">{run.workflowName}</span>{" "}
+        {run.error ? <span className="text-destructive">failed: {run.error}</span> : run.matched ? "ran" : "checked, no match"}
+        <time dateTime={run.createdAt} className="ml-2 whitespace-nowrap text-[0.72rem]">
+          {fullDate(run.createdAt, timeZone)}
+        </time>
+      </p>
+    </li>
+  );
+}
+
+function MessageCard({ message, flags, timeZone }: { message: MessageItem; flags: Record<string, unknown>; timeZone: string }) {
+  const internal = message.visibility === "internal";
+  const ai = message.authorType === "ai";
+  const unverified = flags.unverifiedAgentEmail === true;
+  const who =
+    message.authorType === "system"
+      ? "Unseat"
+      : ai
+        ? "AI"
+        : (message.author?.name ?? message.fromAddress ?? "Unknown sender");
+
+  return (
+    <li className="py-2">
+      <article
+        aria-label={`${internal ? "Internal note" : "Message"} from ${who}`}
+        className={cn(
+          "rounded-xl border p-4",
+          internal ? "border-warning/30 bg-warning-soft/60" : message.direction === "in" ? "bg-card" : "bg-background",
+          unverified && "border-destructive/40",
+        )}
+      >
+        <header className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.8rem]">
+          {ai && <AiBadge />}
+          {/* The badge already says "AI"; don't repeat it as a name. */}
+          {!ai && <span className="font-medium">{who}</span>}
+          {ai && !internal && <span className="font-medium">Sent to the requester</span>}
+          {message.fromAddress && message.authorType !== "system" && !ai && (
+            <span className="truncate text-muted-foreground">{message.fromAddress}</span>
+          )}
+          {internal && (
+            <span className="inline-flex items-center gap-1 text-warning">
+              <Lock aria-hidden className="size-3" />
+              {ai ? "Draft · only agents see this" : "Internal note"}
+            </span>
+          )}
+          {flags.via === "email" && message.authorType === "agent" && !unverified && (
+            <span className="inline-flex items-center gap-1 text-muted-foreground">
+              <Mail aria-hidden className="size-3" />
+              Replied by email
+            </span>
+          )}
+          {flags.autoAck === true && <span className="text-muted-foreground">Automatic acknowledgement</span>}
+          {unverified && (
+            <span className="inline-flex items-center gap-1 text-destructive" title={String(flags.reason ?? "")}>
+              <ShieldAlert aria-hidden className="size-3" />
+              Unverified agent email, not sent
+            </span>
+          )}
+          <time dateTime={message.createdAt} className="ml-auto text-[0.72rem] text-muted-foreground">
+            {fullDate(message.createdAt, timeZone)}
+          </time>
+        </header>
+
+        <EmailBody text={message.bodyText} html={message.bodyHtml} />
+
+        {message.attachments.length > 0 && (
+          <ul className="mt-3 flex flex-wrap gap-2" aria-label="Attachments">
+            {message.attachments.map((file) => (
+              <li key={file.id} className="inline-flex h-8 items-center gap-1.5 rounded-md border bg-card px-2 text-[0.78rem]">
+                <Paperclip aria-hidden className="size-3.5 text-muted-foreground" />
+                {file.filename}
+                <span className="text-muted-foreground">{Math.max(1, Math.round(file.size / 1024))} KB</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </article>
+    </li>
+  );
+}
+
+export function Timeline({ items, ctx }: { items: TimelineItem[]; ctx: TimelineContext }) {
+  // Flags written on each message's message_added event (via email, unverified, ...).
+  const flags = new Map<string, Record<string, unknown>>();
+  for (const item of items) {
+    if (item.kind === "event" && item.type === "message_added" && typeof item.meta.messageId === "string") {
+      flags.set(item.meta.messageId, item.meta);
+    }
+  }
+  // AI runs already show each step in detail; skip the matching events.
+  const hasRuns = items.some((i) => i.kind === "ai_run");
+
+  return (
+    <ol className="flex flex-col" aria-label="Timeline">
+      {items.map((item) => {
+        switch (item.kind) {
+          case "message":
+            return <MessageCard key={item.id} message={item} flags={flags.get(item.id) ?? {}} timeZone={ctx.timeZone} />;
+          case "event":
+            if (hasRuns && item.type === "ai_step") return null;
+            return <EventRow key={item.id} event={item} ctx={ctx} />;
+          case "ai_run":
+            return <AiRunRow key={item.id} run={item} />;
+          case "workflow_run":
+            return <WorkflowRow key={item.id} run={item} timeZone={ctx.timeZone} />;
+        }
+      })}
+    </ol>
+  );
+}

@@ -1,0 +1,22 @@
+import { describe, expect, it } from "vitest";
+import { decodeCursor, encodeCursor, escapeLike } from "./tickets-query";
+
+describe("ticket cursors", () => {
+  it("round-trips, keeping microseconds", () => {
+    const cursor = { createdAt: "2026-12-05 11:30:32.123456+00", id: "3c745a13-1a37-4b3a-ad09-f284ab120a36" };
+    expect(decodeCursor(encodeCursor(cursor))).toEqual(cursor);
+  });
+
+  it("rejects junk", () => {
+    expect(decodeCursor("not-a-cursor")).toBeNull();
+    expect(decodeCursor(Buffer.from('["x","y"]').toString("base64url"))).toBeNull();
+    expect(decodeCursor(Buffer.from("{}").toString("base64url"))).toBeNull();
+  });
+});
+
+describe("escapeLike", () => {
+  it("escapes wildcards and backslashes", () => {
+    expect(escapeLike("50%_off\\")).toBe("50\\%\\_off\\\\");
+    expect(escapeLike("vpn")).toBe("vpn");
+  });
+});

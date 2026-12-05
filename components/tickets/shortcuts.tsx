@@ -1,0 +1,70 @@
+"use client";
+
+// Keyboard shortcuts on the ticket page (prod Section 17):
+//   r  reply        n  internal note
+//   a  assign       e  resolve
+// They're ignored while typing in a field or with Ctrl/Cmd/Alt held, and
+// nothing animates: shortcuts are used many times a day, and motion would
+// only make them feel slow.
+
+import { Keyboard } from "lucide-react";
+import { useEffect, useState, useTransition } from "react";
+import { updateTicketAction } from "@/app/(app)/tickets/[number]/actions";
+import { COMPOSE_EVENT } from "./reply-box";
+
+function isTyping(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
+}
+
+const KEYS = [
+  ["R", "Reply"],
+  ["N", "Internal note"],
+  ["A", "Assign"],
+  ["E", "Resolve"],
+] as const;
+
+export function TicketShortcuts({ number, resolved }: { number: number; resolved: boolean }) {
+  const [, start] = useTransition();
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTyping(event.target)) return;
+      const key = event.key.toLowerCase();
+      if (key === "r" || key === "n") {
+        event.preventDefault();
+        window.dispatchEvent(new CustomEvent(COMPOSE_EVENT, { detail: { mode: key === "r" ? "reply" : "note" } }));
+      } else if (key === "a") {
+        event.preventDefault();
+        document.getElementById("ticket-assignee")?.focus();
+      } else if (key === "e" && !resolved) {
+        event.preventDefault();
+        start(async () => {
+          const result = await updateTicketAction(number, { status: "resolved" }, "Ticket resolved");
+          setMessage(result.message);
+        });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [number, resolved]);
+
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.75rem] text-muted-foreground">
+      <span className="sr-only" role="status" aria-live="polite">
+        {message}
+      </span>
+      <span className="inline-flex items-center gap-1">
+        <Keyboard aria-hidden className="size-3.5" />
+        Shortcuts
+      </span>
+      {KEYS.map(([key, label]) => (
+        <span key={key} className="inline-flex items-center gap-1">
+          <kbd className="inline-grid h-5 min-w-5 place-items-center rounded border bg-card px-1 font-mono text-[0.68rem] text-foreground">{key}</kbd>
+          {label}
+        </span>
+      ))}
+    </div>
+  );
+}

@@ -1,44 +1,154 @@
 // Ticket service: the only code that reads or changes tickets.
 //
-// Step 1 defines the contract (input schemas and signatures). The Inbox
-// workstream implements the bodies in Steps 3 to 5. Every write must call
-// writeTicketEvent (Rule 6) and check permissions with assertCan.
+// Every function is shaped fn(actor, input): the input is checked by an
+// exported zod schema, permissions by assertCan, and the result is a plain
+// object. The UI, the email intake, the AI pipeline, workflows and (in v1.5)
+// the REST API and MCP server all call these same functions.
+//
+// Rule 6: every change writes ticket_events in the same transaction, so a
+// change and its history are saved together or not at all.
 
+import "server-only";
+import { randomUUID } from "node:crypto";
+import { and, asc, desc, eq, ilike, inArray, isNull, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { assertAiReplyAllowed } from "@/lib/ai/guard";
 import type { Actor } from "@/lib/auth/actor";
-import { CHANNELS, TICKET_PRIORITIES, TICKET_STATUSES } from "@/lib/db/schema/enums";
-import { NotImplemented, PageInput, type Page } from "./shared";
+import { assertCan } from "@/lib/auth/can";
+import { getDb, type Db } from "@/lib/db/client";
+import {
+  aiRuns,
+  attachments,
+  fieldDefinitions,
+  messages,
+  ticketEvents,
+  tickets,
+  users,
+  workflowRuns,
+  workflows,
+} from "@/lib/db/schema";
+import { AI_STATES, CHANNELS, RESOLVED_BY, TICKET_PRIORITIES, TICKET_STATUSES } from "@/lib/db/schema/enums";
+import { normalizeAddress } from "@/lib/email/headers";
+import { replyMessageId } from "@/lib/email/message-id";
+import { writeTicketEvent } from "@/lib/events/write-ticket-event";
+import { buildCustomFieldSchema, missingRequiredToResolve, type FieldDefForSchema } from "@/lib/fields/schema";
+import { Forbidden, NotFound, ValidationFailed } from "@/lib/errors";
+import { runTicketJobs } from "./intake";
+import { getSupportSender, queueEmailSend, type DbOrTx, type Tx } from "./messages";
+import { queueAgentNotification } from "./notifications";
+import { PageInput, parseInput, type Page } from "./shared";
+import { decodeCursor, encodeCursor, escapeLike } from "./tickets-query";
+
+type Status = (typeof TICKET_STATUSES)[number];
+type Priority = (typeof TICKET_PRIORITIES)[number];
+
+// ---------------------------------------------------------------------------
+// Shapes returned to callers
+// ---------------------------------------------------------------------------
 
 /** What a ticket looks like outside the service (plain, serializable). */
 export type TicketDto = {
   number: number;
   subject: string;
-  status: (typeof TICKET_STATUSES)[number];
-  priority: (typeof TICKET_PRIORITIES)[number];
+  status: Status;
+  priority: Priority;
   category: string | null;
   tags: string[];
   requester: { id: string; name: string; email: string };
   assignee: { id: string; name: string } | null;
   summary: string | null;
   custom: Record<string, unknown>;
+  channel: (typeof CHANNELS)[number];
+  aiState: (typeof AI_STATES)[number];
+  resolvedBy: (typeof RESOLVED_BY)[number] | null;
+  firstResponseAt: string | null;
+  resolvedAt: string | null;
   createdAt: string;
   updatedAt: string;
 };
 
+/** A ticket plus the AI draft waiting for the agent, if any. */
+export type TicketDetailDto = TicketDto & {
+  draft: { messageId: string; bodyText: string; createdAt: string } | null;
+};
+
+export type MessageDto = {
+  id: string;
+  direction: "in" | "out";
+  visibility: "public" | "internal";
+  authorType: "requester" | "agent" | "ai" | "system";
+  author: { id: string; name: string } | null;
+  fromAddress: string | null;
+  to: { address: string; name?: string }[];
+  cc: { address: string; name?: string }[];
+  bodyText: string;
+  bodyHtml: string | null;
+  attachments: { id: string; filename: string; contentType: string; size: number }[];
+  createdAt: string;
+};
+
+export type TimelineItem =
+  | ({ kind: "message" } & MessageDto)
+  | {
+      kind: "event";
+      id: string;
+      type: string;
+      actorType: string;
+      actorName: string | null;
+      field: string | null;
+      oldValue: unknown;
+      newValue: unknown;
+      meta: Record<string, unknown>;
+      createdAt: string;
+    }
+  | {
+      kind: "ai_run";
+      id: string;
+      step: string;
+      provider: string;
+      model: string;
+      status: string;
+      output: unknown;
+      error: string | null;
+      inputTokens: number;
+      outputTokens: number;
+      latencyMs: number;
+      createdAt: string;
+    }
+  | {
+      kind: "workflow_run";
+      id: string;
+      workflowName: string;
+      matched: boolean;
+      actionsApplied: unknown;
+      error: string | null;
+      createdAt: string;
+    };
+
+// ---------------------------------------------------------------------------
+// Input schemas (they double as the v1.5 REST/MCP contracts)
+// ---------------------------------------------------------------------------
+
+/** Saved filters on the inbox. */
+export const TICKET_VIEWS = ["mine", "unassigned", "open", "ai_resolved", "all"] as const;
+
 export const ListTicketsInput = PageInput.extend({
+  view: z.enum(TICKET_VIEWS).optional(),
   status: z.array(z.enum(TICKET_STATUSES)).optional(),
   priority: z.array(z.enum(TICKET_PRIORITIES)).optional(),
   assigneeId: z.string().uuid().nullable().optional(),
+  requesterId: z.string().uuid().optional(),
   tag: z.string().optional(),
   search: z.string().max(200).optional(),
-  // Rule 7: any custom field is filterable, by key.
-  custom: z.record(z.string(), z.unknown()).optional(),
+  // Rule 7: any custom field is filterable, by key. A list means "any of".
+  custom: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])).optional(),
 });
 
 export const GetTicketInput = z.object({ number: z.number().int().positive() });
 
 export const CreateTicketInput = z.object({
-  subject: z.string().min(1).max(500),
+  subject: z.string().trim().min(1).max(500),
   bodyText: z.string().default(""),
   requesterEmail: z.string().email(),
   requesterName: z.string().optional(),
@@ -50,54 +160,680 @@ export const UpdateTicketInput = z.object({
   number: z.number().int().positive(),
   status: z.enum(TICKET_STATUSES).optional(),
   priority: z.enum(TICKET_PRIORITIES).optional(),
-  category: z.string().nullable().optional(),
+  category: z.string().trim().max(100).nullable().optional(),
   assigneeId: z.string().uuid().nullable().optional(),
-  tags: z.array(z.string().min(1).max(50)).optional(),
+  tags: z.array(z.string().trim().min(1).max(50)).max(30).optional(),
+  summary: z.string().max(2000).nullable().optional(),
   // Validated against active field definitions by lib/fields.
   custom: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const ReplyInput = z.object({
   number: z.number().int().positive(),
-  bodyText: z.string().min(1),
+  bodyText: z.string().trim().min(1).max(50_000),
+  /** AI replies only: published KB articles the answer is grounded in. */
+  citedArticleIds: z.array(z.string().uuid()).optional(),
+  /** AI replies only: how sure the model is, 0 to 1. */
+  confidence: z.number().min(0).max(1).optional(),
 });
 
-export const AddNoteInput = ReplyInput;
+export const AddNoteInput = z.object({
+  number: z.number().int().positive(),
+  bodyText: z.string().trim().min(1).max(50_000),
+});
+
+// ---------------------------------------------------------------------------
+// Shared helpers
+// ---------------------------------------------------------------------------
+
+const assignees = alias(users, "assignees");
+
+const ticketColumns = {
+  id: tickets.id,
+  number: tickets.number,
+  subject: tickets.subject,
+  status: tickets.status,
+  priority: tickets.priority,
+  category: tickets.category,
+  tags: tickets.tags,
+  summary: tickets.summary,
+  custom: tickets.custom,
+  channel: tickets.channel,
+  aiState: tickets.aiState,
+  resolvedBy: tickets.resolvedBy,
+  firstResponseAt: tickets.firstResponseAt,
+  resolvedAt: tickets.resolvedAt,
+  createdAt: tickets.createdAt,
+  updatedAt: tickets.updatedAt,
+  requesterId: users.id,
+  requesterName: users.name,
+  requesterEmail: users.email,
+  assigneeId: assignees.id,
+  assigneeName: assignees.name,
+};
+
+type TicketRow = {
+  [K in keyof typeof ticketColumns]: (typeof ticketColumns)[K]["_"]["data"] | (K extends "assigneeId" | "assigneeName" ? null : never);
+};
+
+function ticketQuery(db: DbOrTx) {
+  return db
+    .select(ticketColumns)
+    .from(tickets)
+    .innerJoin(users, eq(users.id, tickets.requesterId))
+    .leftJoin(assignees, eq(assignees.id, tickets.assigneeId));
+}
+
+const iso = (d: Date | null) => (d ? d.toISOString() : null);
+
+function toDto(row: TicketRow): TicketDto {
+  return {
+    number: row.number,
+    subject: row.subject,
+    status: row.status,
+    priority: row.priority,
+    category: row.category,
+    tags: row.tags,
+    requester: { id: row.requesterId, name: row.requesterName, email: row.requesterEmail },
+    assignee: row.assigneeId && row.assigneeName ? { id: row.assigneeId, name: row.assigneeName } : null,
+    summary: row.summary,
+    custom: row.custom,
+    channel: row.channel,
+    aiState: row.aiState,
+    resolvedBy: row.resolvedBy,
+    firstResponseAt: iso(row.firstResponseAt),
+    resolvedAt: iso(row.resolvedAt),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+/** Load a ticket by number and check the actor may see it. NotFound hides tickets from requesters. */
+async function loadTicket(db: DbOrTx, actor: Actor, number: number): Promise<TicketRow> {
+  const [row] = await ticketQuery(db).where(eq(tickets.number, number));
+  if (!row) throw new NotFound(`Ticket #${number} not found`);
+  assertCan(actor, "ticket.read", { requesterId: row.requesterId });
+  return row as TicketRow;
+}
+
+/** Active custom ticket fields, in display order. */
+export async function activeTicketFields(db: DbOrTx = getDb()) {
+  return db
+    .select()
+    .from(fieldDefinitions)
+    .where(and(eq(fieldDefinitions.entity, "ticket"), isNull(fieldDefinitions.archivedAt)))
+    .orderBy(asc(fieldDefinitions.position), asc(fieldDefinitions.createdAt));
+}
+
+function toSchemaDefs(defs: Awaited<ReturnType<typeof activeTicketFields>>): FieldDefForSchema[] {
+  return defs.map((d) => ({
+    key: d.key,
+    label: d.label,
+    type: d.type,
+    options: d.options,
+    requiredToResolve: d.requiredToResolve,
+    archived: d.archivedAt !== null,
+  }));
+}
+
+/** Requesters (and any future requester-scoped actor) only ever see their own tickets. */
+function requesterScope(actor: Actor): string | null {
+  return actor.type === "user" && actor.role === "requester" ? actor.id : null;
+}
+
+/** The message author type that matches an actor. */
+function authorTypeFor(actor: Actor): "agent" | "ai" | "system" {
+  if (actor.type === "ai") return "ai";
+  if (actor.type === "system" || actor.type === "workflow") return "system";
+  return "agent";
+}
+
+/** resolved_by: 'ai' when the AI resolves, 'agent' for people and API clients. */
+function resolvedByFor(actor: Actor): "agent" | "ai" | null {
+  if (actor.type === "ai") return "ai";
+  if (actor.type === "user" || actor.type === "api_key" || actor.type === "mcp") return "agent";
+  return null;
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+// ---------------------------------------------------------------------------
+// Reads
+// ---------------------------------------------------------------------------
 
 export async function list(actor: Actor, input: z.input<typeof ListTicketsInput>): Promise<Page<TicketDto>> {
-  void actor;
-  void input;
-  throw new NotImplemented("tickets.list");
+  const filters = parseInput(ListTicketsInput, input);
+  const scope = requesterScope(actor);
+  assertCan(actor, "ticket.read", scope ? { requesterId: scope } : {});
+  const db = getDb();
+
+  const where: SQL[] = [];
+  if (scope) where.push(eq(tickets.requesterId, scope));
+
+  switch (filters.view) {
+    case "mine":
+      // Mine = assigned to me and still being worked.
+      if (actor.id) where.push(eq(tickets.assigneeId, actor.id));
+      where.push(notInArray(tickets.status, ["resolved", "closed"]));
+      break;
+    case "unassigned":
+      where.push(isNull(tickets.assigneeId), notInArray(tickets.status, ["resolved", "closed"]));
+      break;
+    case "open":
+      where.push(inArray(tickets.status, ["new", "open", "pending"]));
+      break;
+    case "ai_resolved":
+      where.push(eq(tickets.resolvedBy, "ai"));
+      break;
+  }
+
+  if (filters.status?.length) where.push(inArray(tickets.status, filters.status));
+  if (filters.priority?.length) where.push(inArray(tickets.priority, filters.priority));
+  if (filters.assigneeId === null) where.push(isNull(tickets.assigneeId));
+  else if (filters.assigneeId) where.push(eq(tickets.assigneeId, filters.assigneeId));
+  if (filters.requesterId) where.push(eq(tickets.requesterId, filters.requesterId));
+  if (filters.tag) where.push(sql`${tickets.tags} @> array[${filters.tag.toLowerCase()}]::text[]`);
+
+  if (filters.search?.trim()) {
+    const term = filters.search.trim();
+    const pattern = `%${escapeLike(term)}%`;
+    const number = term.match(/^#?(\d{1,9})$/)?.[1];
+    where.push(
+      or(
+        ilike(tickets.subject, pattern),
+        ilike(users.name, pattern),
+        ilike(users.email, pattern),
+        ...(number ? [eq(tickets.number, Number(number))] : []),
+      )!,
+    );
+  }
+
+  if (filters.custom && Object.keys(filters.custom).length > 0) {
+    const defs = await activeTicketFields(db);
+    for (const [key, raw] of Object.entries(filters.custom)) {
+      const def = defs.find((d) => d.key === key);
+      if (!def) throw new ValidationFailed({ [`custom.${key}`]: "Unknown field" });
+      const values = Array.isArray(raw) ? raw : [raw];
+      if (values.length === 0) continue;
+      // Containment (@>) and key-exists (?) both use the GIN index on custom.
+      const conditions = values.map((value) =>
+        def.type === "multiselect"
+          ? sql`${tickets.custom} -> ${key} ? ${String(value)}`
+          : sql`${tickets.custom} @> ${JSON.stringify({ [key]: value })}::jsonb`,
+      );
+      where.push(or(...conditions)!);
+    }
+  }
+
+  const cursor = filters.cursor ? decodeCursor(filters.cursor) : null;
+  if (filters.cursor && !cursor) throw new ValidationFailed({ cursor: "Invalid cursor" });
+  if (cursor) {
+    // Newest first; the cursor is the last row's (created_at, id).
+    where.push(sql`(${tickets.createdAt}, ${tickets.id}) < (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)`);
+  }
+
+  const rows = await db
+    .select({ ...ticketColumns, cursorAt: sql<string>`${tickets.createdAt}::text` })
+    .from(tickets)
+    .innerJoin(users, eq(users.id, tickets.requesterId))
+    .leftJoin(assignees, eq(assignees.id, tickets.assigneeId))
+    .where(where.length ? and(...where) : undefined)
+    .orderBy(desc(tickets.createdAt), desc(tickets.id))
+    .limit(filters.limit + 1);
+
+  const page = rows.slice(0, filters.limit);
+  const last = page[page.length - 1];
+  return {
+    items: page.map((row) => toDto(row as TicketRow)),
+    nextCursor: rows.length > filters.limit && last ? encodeCursor({ createdAt: last.cursorAt, id: last.id }) : null,
+  };
 }
 
-export async function get(actor: Actor, input: z.input<typeof GetTicketInput>): Promise<TicketDto> {
-  void actor;
-  void input;
-  throw new NotImplemented("tickets.get");
+export async function get(actor: Actor, input: z.input<typeof GetTicketInput>): Promise<TicketDetailDto> {
+  const { number } = parseInput(GetTicketInput, input);
+  const db = getDb();
+  const row = await loadTicket(db, actor, number);
+  return { ...toDto(row), draft: await findDraft(db, row.id) };
 }
 
+/**
+ * The AI draft for the reply box: the newest internal AI-written message,
+ * as long as nothing has been sent since (otherwise it's stale).
+ */
+async function findDraft(db: DbOrTx, ticketId: string): Promise<TicketDetailDto["draft"]> {
+  const [draft] = await db
+    .select({ id: messages.id, bodyText: messages.bodyText, createdAt: messages.createdAt })
+    .from(messages)
+    .where(and(eq(messages.ticketId, ticketId), eq(messages.visibility, "internal"), eq(messages.authorType, "ai")))
+    .orderBy(desc(messages.createdAt))
+    .limit(1);
+  if (!draft) return null;
+  const [newerOut] = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.ticketId, ticketId),
+        eq(messages.direction, "out"),
+        eq(messages.visibility, "public"),
+        // Compared inside Postgres to keep full (microsecond) precision.
+        sql`${messages.createdAt} > (select m.created_at from messages m where m.id = ${draft.id})`,
+      ),
+    )
+    .limit(1);
+  if (newerOut) return null;
+  return { messageId: draft.id, bodyText: draft.bodyText, createdAt: draft.createdAt.toISOString() };
+}
+
+async function loadMessages(db: DbOrTx, ticketId: string): Promise<MessageDto[]> {
+  const authors = alias(users, "authors");
+  const rows = await db
+    .select({ message: messages, authorName: authors.name })
+    .from(messages)
+    .leftJoin(authors, eq(authors.id, messages.authorId))
+    .where(eq(messages.ticketId, ticketId))
+    .orderBy(asc(messages.createdAt), asc(messages.id));
+  const files = rows.length
+    ? await db
+        .select({ id: attachments.id, messageId: attachments.messageId, filename: attachments.filename, contentType: attachments.contentType, size: attachments.size })
+        .from(attachments)
+        .where(inArray(attachments.messageId, rows.map((r) => r.message.id)))
+    : [];
+  return rows.map(({ message: m, authorName }) => ({
+    id: m.id,
+    direction: m.direction,
+    visibility: m.visibility,
+    authorType: m.authorType,
+    author: m.authorId && authorName ? { id: m.authorId, name: authorName } : null,
+    fromAddress: m.fromAddress,
+    to: m.to,
+    cc: m.cc,
+    bodyText: m.bodyText,
+    bodyHtml: m.bodyHtmlSanitized,
+    attachments: files.filter((f) => f.messageId === m.id).map(({ messageId: _skip, ...f }) => (void _skip, f)),
+    createdAt: m.createdAt.toISOString(),
+  }));
+}
+
+/** Messages on a ticket, oldest first. The AI pipeline reads these. */
+export async function listMessages(
+  actor: Actor,
+  input: z.input<typeof GetTicketInput>,
+): Promise<{ id: string; direction: "in" | "out"; visibility: "public" | "internal"; authorType: MessageDto["authorType"]; fromAddress: string | null; bodyText: string; createdAt: string }[]> {
+  const { number } = parseInput(GetTicketInput, input);
+  const db = getDb();
+  const row = await loadTicket(db, actor, number);
+  const all = await loadMessages(db, row.id);
+  // Requesters never see internal notes.
+  const visible = requesterScope(actor) ? all.filter((m) => m.visibility === "public") : all;
+  return visible.map((m) => ({
+    id: m.id,
+    direction: m.direction,
+    visibility: m.visibility,
+    authorType: m.authorType,
+    fromAddress: m.fromAddress,
+    bodyText: m.bodyText,
+    createdAt: m.createdAt,
+  }));
+}
+
+/**
+ * Everything that happened on a ticket, oldest first: messages, events, AI
+ * steps and workflow runs. This is the read model for the ticket page.
+ */
+export async function timeline(actor: Actor, input: z.input<typeof GetTicketInput>): Promise<TimelineItem[]> {
+  const { number } = parseInput(GetTicketInput, input);
+  const db = getDb();
+  const row = await loadTicket(db, actor, number);
+  if (requesterScope(actor)) throw new Forbidden("Requesters can't view the timeline");
+
+  const actors = alias(users, "event_actors");
+  const [msgs, events, runs, wfRuns] = await Promise.all([
+    loadMessages(db, row.id),
+    db
+      .select({ event: ticketEvents, actorName: actors.name })
+      .from(ticketEvents)
+      .leftJoin(actors, sql`${ticketEvents.actorType} = 'user' and ${actors.id}::text = ${ticketEvents.actorId}`)
+      .where(eq(ticketEvents.ticketId, row.id))
+      // Full database precision; the stable sort below keeps this order on ties.
+      .orderBy(asc(ticketEvents.createdAt)),
+    db.select().from(aiRuns).where(eq(aiRuns.ticketId, row.id)),
+    db
+      .select({ run: workflowRuns, name: workflows.name })
+      .from(workflowRuns)
+      .innerJoin(workflows, eq(workflows.id, workflowRuns.workflowId))
+      .where(eq(workflowRuns.ticketId, row.id)),
+  ]);
+
+  const items: TimelineItem[] = [
+    ...msgs.map((m) => ({ kind: "message" as const, ...m })),
+    ...events.map(({ event: e, actorName }) => ({
+      kind: "event" as const,
+      id: e.id,
+      type: e.type,
+      actorType: e.actorType,
+      actorName,
+      field: e.field,
+      oldValue: e.oldValue,
+      newValue: e.newValue,
+      meta: e.meta,
+      createdAt: e.createdAt.toISOString(),
+    })),
+    ...runs.map((r) => ({
+      kind: "ai_run" as const,
+      id: r.id,
+      step: r.step,
+      provider: r.provider,
+      model: r.model,
+      status: r.status,
+      output: r.output,
+      error: r.error,
+      inputTokens: r.inputTokens,
+      outputTokens: r.outputTokens,
+      latencyMs: r.latencyMs,
+      createdAt: r.createdAt.toISOString(),
+    })),
+    ...wfRuns.map(({ run: r, name }) => ({
+      kind: "workflow_run" as const,
+      id: r.id,
+      workflowName: name,
+      matched: r.matched,
+      actionsApplied: r.actionsApplied,
+      error: r.error,
+      createdAt: r.createdAt.toISOString(),
+    })),
+  ];
+  // "created" always comes first: it's the start of the history, even though
+  // it's written a moment after the first message in the same transaction.
+  // Other ties (same millisecond) are broken by meaning: messages, then the
+  // events they caused. The sort is stable, so events keep their query order.
+  const isCreated = (item: TimelineItem) => item.kind === "event" && item.type === "created";
+  const rank = (item: TimelineItem) => ({ message: 1, event: 2, ai_run: 3, workflow_run: 4 })[item.kind];
+  return items.sort(
+    (a, b) => Number(isCreated(b)) - Number(isCreated(a)) || a.createdAt.localeCompare(b.createdAt) || rank(a) - rank(b),
+  );
+}
+
+/** Agents and admins, for the assignee picker. */
+export async function listAssignees(actor: Actor): Promise<{ id: string; name: string; email: string }[]> {
+  assertCan(actor, "ticket.update");
+  return getDb()
+    .select({ id: users.id, name: users.name, email: users.email })
+    .from(users)
+    .where(inArray(users.role, ["agent", "admin"]))
+    .orderBy(asc(users.name));
+}
+
+// ---------------------------------------------------------------------------
+// Writes
+// ---------------------------------------------------------------------------
+
+/** Find the requester's user row by email, creating one (no credentials) if new. */
+async function findOrCreateRequester(tx: Tx, email: string, name?: string) {
+  const address = normalizeAddress(email);
+  await tx
+    .insert(users)
+    .values({ email: address, name: name?.trim() || address.split("@")[0], role: "requester" })
+    .onConflictDoNothing({ target: users.email });
+  const [user] = await tx.select({ id: users.id }).from(users).where(eq(users.email, address));
+  return user;
+}
+
+/** A ticket opened by an agent or API client on someone's behalf (no acknowledgement email). */
 export async function create(actor: Actor, input: z.input<typeof CreateTicketInput>): Promise<TicketDto> {
-  void actor;
-  void input;
-  throw new NotImplemented("tickets.create");
+  assertCan(actor, "ticket.create");
+  const data = parseInput(CreateTicketInput, input);
+  const db = getDb();
+  const number = await db.transaction(async (tx) => {
+    const requester = await findOrCreateRequester(tx, data.requesterEmail, data.requesterName);
+    const [ticket] = await tx
+      .insert(tickets)
+      .values({ subject: data.subject, requesterId: requester.id, channel: data.channel, priority: data.priority ?? "normal" })
+      .returning({ id: tickets.id, number: tickets.number });
+    await writeTicketEvent(tx, actor, { ticketId: ticket.id, type: "created", meta: { via: actor.type } });
+    if (data.bodyText.trim()) {
+      const [message] = await tx
+        .insert(messages)
+        .values({
+          ticketId: ticket.id,
+          channel: data.channel,
+          direction: "in",
+          visibility: "public",
+          authorType: "requester",
+          authorId: requester.id,
+          bodyText: data.bodyText,
+        })
+        .returning({ id: messages.id });
+      await writeTicketEvent(tx, actor, {
+        ticketId: ticket.id,
+        type: "message_added",
+        meta: { via: actor.type, messageId: message.id, direction: "in", visibility: "public", authorType: "requester" },
+      });
+    }
+    return ticket.number;
+  });
+  return toDto(await loadTicket(db, actor, number));
 }
 
+/** Change status, priority, category, assignee, tags, summary or custom fields. One event per change. */
 export async function update(actor: Actor, input: z.input<typeof UpdateTicketInput>): Promise<TicketDto> {
-  void actor;
-  void input;
-  throw new NotImplemented("tickets.update");
+  const data = parseInput(UpdateTicketInput, input);
+  const db = getDb();
+
+  await db.transaction(async (tx) => {
+    // Lock the row so two agents changing the same ticket at once can't
+    // both read the old values and write conflicting events.
+    const [locked] = await tx.select({ id: tickets.id }).from(tickets).where(eq(tickets.number, data.number)).for("update");
+    if (!locked) throw new NotFound(`Ticket #${data.number} not found`);
+    const current = await loadTicket(tx, actor, data.number);
+    assertCan(actor, "ticket.update", { requesterId: current.requesterId });
+
+    const patch: Partial<typeof tickets.$inferInsert> = {};
+    const events: Parameters<typeof writeTicketEvent>[2][] = [];
+    const ticketId = current.id;
+
+    // Custom fields first: validation errors should stop everything else.
+    let nextCustom = current.custom;
+    const defs = toSchemaDefs(await activeTicketFields(tx));
+    if (data.custom && Object.keys(data.custom).length > 0) {
+      if (actor.type === "ai") {
+        // Defence in depth for Rule 8: the AI may only fill fields an admin
+        // marked "AI may fill", even if the pipeline's own filter missed one.
+        const allDefs = await activeTicketFields(tx);
+        const blocked = Object.keys(data.custom).filter((key) => !allDefs.find((d) => d.key === key)?.aiFillable);
+        if (blocked.length) throw new Forbidden(`AI may not set: ${blocked.join(", ")}`);
+      }
+      const parsed = buildCustomFieldSchema(defs).safeParse(data.custom);
+      if (!parsed.success) {
+        const issues: Record<string, string> = {};
+        for (const issue of parsed.error.issues) {
+          issues[`custom.${issue.path.join(".") || (issue as { keys?: string[] }).keys?.join(",") || "_"}`] = issue.message;
+        }
+        throw new ValidationFailed(issues);
+      }
+      nextCustom = { ...current.custom };
+      for (const [key, value] of Object.entries(parsed.data as Record<string, unknown>)) {
+        if (value === undefined || sameValue(current.custom[key], value)) continue;
+        if (value === null) delete nextCustom[key];
+        else nextCustom[key] = value;
+        events.push({ ticketId, type: "custom_field_changed", field: key, oldValue: current.custom[key] ?? null, newValue: value });
+      }
+      if (events.length) patch.custom = nextCustom;
+    }
+
+    if (data.status !== undefined && data.status !== current.status) {
+      const done = (s: string) => s === "resolved" || s === "closed";
+      if (data.status === "resolved") {
+        const missing = missingRequiredToResolve(defs, nextCustom);
+        if (missing.length) {
+          throw new ValidationFailed({ status: `Fill in before resolving: ${missing.join(", ")}` });
+        }
+      }
+      patch.status = data.status;
+      events.push({ ticketId, type: "status_changed", field: "status", oldValue: current.status, newValue: data.status });
+      if (data.status === "resolved") {
+        patch.resolvedAt = new Date();
+        patch.resolvedBy = resolvedByFor(actor);
+        events.push({ ticketId, type: "resolved", meta: { resolvedBy: patch.resolvedBy } });
+      } else if (done(current.status) && !done(data.status)) {
+        patch.resolvedAt = null;
+        patch.resolvedBy = null;
+        events.push({ ticketId, type: "reopened" });
+      }
+    }
+
+    if (data.priority !== undefined && data.priority !== current.priority) {
+      patch.priority = data.priority;
+      events.push({ ticketId, type: "field_changed", field: "priority", oldValue: current.priority, newValue: data.priority });
+    }
+
+    if (data.category !== undefined && (data.category || null) !== current.category) {
+      patch.category = data.category || null;
+      events.push({ ticketId, type: "field_changed", field: "category", oldValue: current.category, newValue: patch.category });
+    }
+
+    if (data.summary !== undefined && (data.summary || null) !== current.summary) {
+      patch.summary = data.summary || null;
+      events.push({ ticketId, type: "field_changed", field: "summary", oldValue: current.summary, newValue: patch.summary });
+    }
+
+    let newAssignee: string | null = null;
+    if (data.assigneeId !== undefined && data.assigneeId !== current.assigneeId) {
+      if (data.assigneeId) {
+        const [person] = await tx.select({ role: users.role }).from(users).where(eq(users.id, data.assigneeId));
+        if (!person || (person.role !== "agent" && person.role !== "admin")) {
+          throw new ValidationFailed({ assigneeId: "Assignee must be an agent or admin" });
+        }
+        newAssignee = data.assigneeId;
+      }
+      patch.assigneeId = data.assigneeId;
+      events.push({ ticketId, type: "assigned", field: "assignee", oldValue: current.assigneeId, newValue: data.assigneeId });
+    }
+
+    if (data.tags !== undefined) {
+      const next = [...new Set(data.tags.map((t) => t.toLowerCase()))];
+      const added = next.filter((t) => !current.tags.includes(t));
+      const removed = current.tags.filter((t) => !next.includes(t));
+      if (added.length || removed.length) patch.tags = next;
+      for (const tag of added) events.push({ ticketId, type: "tag_added", field: "tags", newValue: tag });
+      for (const tag of removed) events.push({ ticketId, type: "tag_removed", field: "tags", oldValue: tag });
+    }
+
+    // Nothing changed: write nothing (no empty events, no updated_at bump).
+    if (events.length === 0) return;
+
+    await tx.update(tickets).set(patch).where(eq(tickets.id, ticketId));
+    for (const event of events) await writeTicketEvent(tx, actor, event);
+
+    // Tell the new assignee, unless they assigned the ticket to themselves.
+    if (newAssignee && newAssignee !== actor.id) {
+      await queueAgentNotification(tx, {
+        userId: newAssignee,
+        ticketId,
+        ticketNumber: current.number,
+        type: "assigned",
+        idempotencyKey: `assigned:${ticketId}:${newAssignee}:${randomUUID()}`,
+      });
+    }
+  });
+
+  return toDto(await loadTicket(db, actor, data.number));
 }
 
-/** Public reply to the requester (sent by email). */
+/** Public reply to the requester, sent by email from the support address. */
 export async function reply(actor: Actor, input: z.input<typeof ReplyInput>): Promise<{ messageId: string }> {
-  void actor;
-  void input;
-  throw new NotImplemented("tickets.reply");
+  const data = parseInput(ReplyInput, input);
+  assertCan(actor, "ticket.reply");
+  // Rule 8: the AI may only send when an admin enabled auto-send, it's
+  // confident enough, and the answer cites published KB articles.
+  if (actor.type === "ai") {
+    await assertAiReplyAllowed({ citedArticleIds: data.citedArticleIds, confidence: data.confidence });
+  }
+  const db = getDb();
+  return db.transaction(async (tx) => {
+    const current = await loadTicket(tx, actor, data.number);
+    assertCan(actor, "ticket.reply", { requesterId: current.requesterId });
+    const support = await getSupportSender(tx);
+    const [message] = await tx
+      .insert(messages)
+      .values({
+        ticketId: current.id,
+        channel: current.channel,
+        direction: "out",
+        visibility: "public",
+        authorType: authorTypeFor(actor),
+        authorId: actor.type === "user" ? actor.id : null,
+        fromAddress: support.address,
+        to: [{ address: current.requesterEmail, name: current.requesterName }],
+        bodyText: data.bodyText,
+        emailMessageId: replyMessageId(current.number, support.domain),
+      })
+      .returning({ id: messages.id });
+    await queueEmailSend(tx, { messageId: message.id, ticketId: current.id });
+    await tx
+      .update(tickets)
+      .set({ firstResponseAt: sql`coalesce(${tickets.firstResponseAt}, now())` })
+      .where(eq(tickets.id, current.id));
+    await writeTicketEvent(tx, actor, {
+      ticketId: current.id,
+      type: "message_added",
+      meta: {
+        via: actor.type,
+        messageId: message.id,
+        direction: "out",
+        visibility: "public",
+        authorType: authorTypeFor(actor),
+        ...(data.citedArticleIds ? { citedArticleIds: data.citedArticleIds } : {}),
+        ...(data.confidence !== undefined ? { confidence: data.confidence } : {}),
+      },
+    });
+    // The first answer moves a new ticket into "open".
+    if (current.status === "new") {
+      await tx.update(tickets).set({ status: "open" }).where(eq(tickets.id, current.id));
+      await writeTicketEvent(tx, actor, { ticketId: current.id, type: "status_changed", field: "status", oldValue: "new", newValue: "open" });
+    }
+    return { messageId: message.id };
+  });
 }
 
-/** Internal note, visible to agents only. */
+/** Internal note, visible to agents only. AI drafts are internal notes written by the AI. */
 export async function addNote(actor: Actor, input: z.input<typeof AddNoteInput>): Promise<{ messageId: string }> {
-  void actor;
-  void input;
-  throw new NotImplemented("tickets.addNote");
+  const data = parseInput(AddNoteInput, input);
+  assertCan(actor, "ticket.note");
+  const db = getDb();
+  return db.transaction(async (tx) => {
+    const current = await loadTicket(tx, actor, data.number);
+    const [message] = await tx
+      .insert(messages)
+      .values({
+        ticketId: current.id,
+        channel: current.channel,
+        direction: "out",
+        visibility: "internal",
+        authorType: authorTypeFor(actor),
+        authorId: actor.type === "user" ? actor.id : null,
+        bodyText: data.bodyText,
+      })
+      .returning({ id: messages.id });
+    await writeTicketEvent(tx, actor, {
+      ticketId: current.id,
+      type: "message_added",
+      meta: { via: actor.type, messageId: message.id, direction: "out", visibility: "internal", authorType: authorTypeFor(actor) },
+    });
+    return { messageId: message.id };
+  });
 }
+
+/**
+ * Run the emails and notifications a change queued. Server actions call this
+ * from after(), so the agent's click returns right away; failures stay
+ * pending and the sweep retries them (Rule 5).
+ */
+export async function runPendingWork(number: number, db: Db = getDb()): Promise<void> {
+  const [ticket] = await db.select({ id: tickets.id }).from(tickets).where(eq(tickets.number, number));
+  if (ticket) await runTicketJobs(ticket.id);
+}
+
+export { seedDemoTickets } from "./tickets-demo";

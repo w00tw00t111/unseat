@@ -1,0 +1,130 @@
+// /tickets/[number]: work one ticket from new to resolved on one page.
+// Header (subject, chips, AI summary), the timeline with the reply box under
+// it, and the fields on the right (below the timeline on phones).
+
+import { ArrowLeft } from "lucide-react";
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { connection } from "next/server";
+import { AiBadge, Chip, PriorityChip, StatusChip } from "@/components/tickets/chips";
+import { fullDate } from "@/components/tickets/format";
+import { ReplyBox } from "@/components/tickets/reply-box";
+import { ResolveButton } from "@/components/tickets/resolve-button";
+import { TicketShortcuts } from "@/components/tickets/shortcuts";
+import { TicketSidebar, type SidebarField } from "@/components/tickets/ticket-sidebar";
+import { Timeline } from "@/components/tickets/timeline";
+import { requireStaff } from "@/lib/auth/session";
+import { NotFound } from "@/lib/errors";
+import { formatFieldValue } from "@/lib/fields/schema";
+import * as tickets from "@/lib/services/tickets";
+import { getSetting } from "@/lib/settings";
+
+// Reads the database on every request (docs/decisions.md D30).
+export const instant = false;
+
+function parseNumber(raw: string): number | null {
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+export async function generateMetadata({ params }: PageProps<"/tickets/[number]">): Promise<Metadata> {
+  const { number } = await params;
+  return { title: `Ticket #${number}` };
+}
+
+export default async function TicketPage({ params }: PageProps<"/tickets/[number]">) {
+  await connection();
+  const { actor, user } = await requireStaff();
+  const number = parseNumber((await params).number);
+  if (!number) notFound();
+
+  let ticket: tickets.TicketDetailDto;
+  try {
+    ticket = await tickets.get(actor, { number });
+  } catch (err) {
+    if (err instanceof NotFound) notFound();
+    throw err;
+  }
+  const [items, defs, assignees, org] = await Promise.all([
+    tickets.timeline(actor, { number }),
+    tickets.activeTicketFields(),
+    tickets.listAssignees(actor),
+    getSetting("org"),
+  ]);
+  const timeZone = org.timezone;
+
+  const fields: SidebarField[] = defs.map((d) => ({
+    key: d.key,
+    label: d.label,
+    type: d.type,
+    options: d.options,
+    description: d.description,
+    requiredToResolve: d.requiredToResolve,
+  }));
+  const people = Object.fromEntries(assignees.map((a) => [a.id, a.name]));
+  const customChips = fields
+    .map((f) => ({ field: f, text: formatFieldValue(f, ticket.custom[f.key]) }))
+    .filter((c) => c.text);
+  const resolved = ticket.status === "resolved" || ticket.status === "closed";
+
+  return (
+    <div className="mx-auto w-full max-w-6xl px-4 py-5 sm:px-6 sm:py-6">
+      <Link
+        href="/tickets"
+        className="press -ml-1 inline-flex h-11 items-center gap-1 rounded-md px-1 text-[0.82rem] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-8 [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
+      >
+        <ArrowLeft aria-hidden className="size-4" />
+        Back to inbox
+      </Link>
+
+      <header className="mt-2 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <p className="font-mono text-[0.78rem] text-muted-foreground">
+            #{ticket.number} · opened {fullDate(ticket.createdAt, timeZone)}
+          </p>
+          <h1 className="mt-1 text-xl break-words sm:text-2xl">{ticket.subject}</h1>
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            <StatusChip status={ticket.status} />
+            <PriorityChip priority={ticket.priority} />
+            {ticket.resolvedBy === "ai" && <AiBadge label="AI resolved" />}
+            {ticket.category && <Chip>{ticket.category}</Chip>}
+            {customChips.map(({ field, text }) => (
+              <Chip key={field.key} title={field.label}>
+                <span className="text-muted-foreground">{field.label}:</span> {text}
+              </Chip>
+            ))}
+            {ticket.tags.map((tag) => (
+              <Chip key={tag} className="text-muted-foreground">#{tag}</Chip>
+            ))}
+          </div>
+        </div>
+        <ResolveButton number={ticket.number} resolved={resolved} />
+      </header>
+
+      {ticket.summary && (
+        <section aria-label="AI summary" className="mt-4 rounded-xl border border-link/20 bg-link/5 px-4 py-3">
+          <div className="flex items-start gap-2.5">
+            <AiBadge className="mt-0.5" label="Summary" />
+            <p className="text-[0.88rem] leading-relaxed">{ticket.summary}</p>
+          </div>
+        </section>
+      )}
+
+      <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
+        <div className="min-w-0">
+          <Timeline items={items} ctx={{ fields, people, requesterName: ticket.requester.name, timeZone }} />
+          <div className="mt-3">
+            <ReplyBox number={ticket.number} requesterName={ticket.requester.name} draft={ticket.draft} />
+          </div>
+          <div className="mt-3 hidden sm:block">
+            <TicketShortcuts number={ticket.number} resolved={resolved} />
+          </div>
+        </div>
+        <div className="lg:sticky lg:top-6 lg:self-start">
+          <TicketSidebar ticket={ticket} fields={fields} assignees={assignees} currentUserId={user.id} />
+        </div>
+      </div>
+    </div>
+  );
+}
