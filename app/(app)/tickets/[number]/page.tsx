@@ -12,11 +12,13 @@ import { fullDate } from "@/components/tickets/format";
 import { ReplyBox } from "@/components/tickets/reply-box";
 import { ResolveButton } from "@/components/tickets/resolve-button";
 import { TicketShortcuts } from "@/components/tickets/shortcuts";
+import { ThreadSummary } from "@/components/tickets/thread-summary";
 import { TicketSidebar, type SidebarField } from "@/components/tickets/ticket-sidebar";
 import { Timeline } from "@/components/tickets/timeline";
 import { requireStaff } from "@/lib/auth/session";
 import { NotFound } from "@/lib/errors";
 import { formatFieldValue } from "@/lib/fields/schema";
+import * as ai from "@/lib/services/ai";
 import * as tickets from "@/lib/services/tickets";
 import { getSetting } from "@/lib/settings";
 
@@ -46,11 +48,12 @@ export default async function TicketPage({ params }: PageProps<"/tickets/[number
     if (err instanceof NotFound) notFound();
     throw err;
   }
-  const [items, defs, assignees, org] = await Promise.all([
+  const [items, defs, assignees, org, aiStatus] = await Promise.all([
     tickets.timeline(actor, { number }),
     tickets.activeTicketFields(),
     tickets.listAssignees(actor),
     getSetting("org"),
+    ai.getAiStatus(),
   ]);
   const timeZone = org.timezone;
 
@@ -103,20 +106,18 @@ export default async function TicketPage({ params }: PageProps<"/tickets/[number
         <ResolveButton number={ticket.number} resolved={resolved} />
       </header>
 
-      {ticket.summary && (
-        <section aria-label="AI summary" className="mt-4 rounded-xl border border-link/20 bg-link/5 px-4 py-3">
-          <div className="flex items-start gap-2.5">
-            <AiBadge className="mt-0.5" label="Summary" />
-            <p className="text-[0.88rem] leading-relaxed">{ticket.summary}</p>
-          </div>
-        </section>
-      )}
+      <ThreadSummary number={ticket.number} stored={ticket.summary} aiConnected={aiStatus.connected} />
 
       <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="min-w-0">
           <Timeline items={items} ctx={{ fields, people, requesterName: ticket.requester.name, timeZone }} />
           <div className="mt-3">
-            <ReplyBox number={ticket.number} requesterName={ticket.requester.name} draft={ticket.draft} />
+            <ReplyBox
+              number={ticket.number}
+              requesterName={ticket.requester.name}
+              draft={ticket.draft}
+              aiConnected={aiStatus.connected}
+            />
           </div>
           <div className="mt-3 hidden sm:block">
             <TicketShortcuts number={ticket.number} resolved={resolved} />

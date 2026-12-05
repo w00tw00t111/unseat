@@ -249,8 +249,9 @@ export function Timeline({ items, ctx }: { items: TimelineItem[]; ctx: TimelineC
       flags.set(item.meta.messageId, item.meta);
     }
   }
-  // AI runs already show each step in detail; skip the matching events.
-  const hasRuns = items.some((i) => i.kind === "ai_run");
+  // Each AI run is shown in detail, so its matching ai_step event (which
+  // carries the run's id) would only repeat it. State changes stay visible.
+  const runIds = new Set(items.flatMap((i) => (i.kind === "ai_run" ? [i.id] : [])));
 
   return (
     <ol className="flex flex-col" aria-label="Timeline">
@@ -259,7 +260,7 @@ export function Timeline({ items, ctx }: { items: TimelineItem[]; ctx: TimelineC
           case "message":
             return <MessageCard key={item.id} message={item} flags={flags.get(item.id) ?? {}} timeZone={ctx.timeZone} />;
           case "event":
-            if (hasRuns && item.type === "ai_step") return null;
+            if (item.type === "ai_step" && typeof item.meta.runId === "string" && runIds.has(item.meta.runId)) return null;
             return <EventRow key={item.id} event={item} ctx={ctx} />;
           case "ai_run":
             return <AiRunRow key={item.id} run={item} />;

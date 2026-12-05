@@ -9,6 +9,7 @@ import { refresh } from "next/cache";
 import { after } from "next/server";
 import { requireStaff } from "@/lib/auth/session";
 import { AppError, ValidationFailed } from "@/lib/errors";
+import * as ai from "@/lib/services/ai";
 import * as tickets from "@/lib/services/tickets";
 
 export type ActionResult = { ok: true; message: string } | { ok: false; message: string; issues: Record<string, string> };
@@ -35,6 +36,34 @@ export async function updateTicketAction(number: number, patch: TicketPatch, mes
   after(() => tickets.runPendingWork(number));
   refresh();
   return { ok: true, message };
+}
+
+export type AiTextResult = { ok: true; text: string } | { ok: false; message: string };
+
+/** Ask the AI for a short summary of the thread. Shown to the agent only; nothing is saved. */
+export async function summarizeThreadAction(number: number): Promise<AiTextResult> {
+  const { actor } = await requireStaff();
+  try {
+    const { summary } = await ai.summarizeThread(actor, { number });
+    return { ok: true, text: summary };
+  } catch (err) {
+    // Conflict (AI not connected) and other app errors carry a message meant for people.
+    if (err instanceof AppError) return { ok: false, message: err.message };
+    throw err;
+  }
+}
+
+/** Ask the AI to polish the agent's draft. The reply box keeps the old text for Undo. */
+export async function improveReplyAction(number: number, draft: string): Promise<AiTextResult> {
+  const { actor } = await requireStaff();
+  try {
+    const { reply } = await ai.improveReply(actor, { number, draft });
+    return { ok: true, text: reply };
+  } catch (err) {
+    if (err instanceof ValidationFailed) return { ok: false, message: "Write a draft first, then improve it." };
+    if (err instanceof AppError) return { ok: false, message: err.message };
+    throw err;
+  }
 }
 
 export type SendInput = {

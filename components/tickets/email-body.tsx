@@ -13,6 +13,7 @@ import { ChevronDown } from "lucide-react";
 import { useCallback, useState } from "react";
 import { stripQuotedText } from "@/lib/email/quotes";
 import { cn } from "@/lib/utils";
+import { linkify } from "./linkify";
 
 const CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'";
 
@@ -21,6 +22,28 @@ function srcDoc(html: string): string {
     body{margin:0;padding:16px;font:14px/1.55 system-ui,sans-serif;color:#0b0c0e;background:#fff;word-wrap:break-word}
     img{max-width:100%;height:auto} table{max-width:100%} blockquote{margin:0 0 0 .5em;padding-left:.75em;border-left:2px solid #d6dae1;color:#5d6470}
   </style></head><body>${html}</body></html>`;
+}
+
+/**
+ * Plain text with its web links clickable. The links are React elements
+ * built from linkify's pieces, so nothing in the email is parsed as HTML.
+ */
+function LinkedText({ text }: { text: string }) {
+  return linkify(text).map((piece, i) =>
+    piece.kind === "link" ? (
+      <a
+        key={i}
+        href={piece.href}
+        target="_blank"
+        rel="noopener noreferrer nofollow"
+        className="break-all text-link underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {piece.text}
+      </a>
+    ) : (
+      <span key={i}>{piece.text}</span>
+    ),
+  );
 }
 
 const TOGGLE =
@@ -58,7 +81,7 @@ export function EmailBody({ text, html }: { text: string; html: string | null })
         />
       ) : (
         <div className="text-[0.9rem] leading-relaxed whitespace-pre-wrap break-words">
-          {showQuote ? text.trim() : visible}
+          <LinkedText text={showQuote ? text.trim() : visible} />
         </div>
       )}
 
