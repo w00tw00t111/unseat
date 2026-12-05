@@ -15,6 +15,13 @@
       "when": 1796492859141,
       "tag": "0001_notification_reply_token",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796498478765,
+      "tag": "0002_sla_warning_points",
+      "breakpoints": true
     }
   ]
 }

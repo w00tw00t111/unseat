@@ -60,6 +60,10 @@ export const tickets = pgTable(
     slaPolicyId: uuid("sla_policy_id"),
     firstResponseDueAt: timestamp("first_response_due_at", { withTimezone: true }),
     resolutionDueAt: timestamp("resolution_due_at", { withTimezone: true }),
+    // The 75% warning points, in business time. Stored with the due dates so the
+    // sweep and the "breaching soon" filter are plain indexed comparisons.
+    firstResponseWarnAt: timestamp("first_response_warn_at", { withTimezone: true }),
+    resolutionWarnAt: timestamp("resolution_warn_at", { withTimezone: true }),
     slaPausedAt: timestamp("sla_paused_at", { withTimezone: true }),
     slaPausedSeconds: integer("sla_paused_seconds").notNull().default(0),
     firstResponseBreached: boolean("first_response_breached").notNull().default(false),
@@ -76,6 +80,8 @@ export const tickets = pgTable(
     index("tickets_assignee_idx").on(t.assigneeId),
     index("tickets_requester_idx").on(t.requesterId),
     index("tickets_created_at_idx").on(t.createdAt),
+    index("tickets_first_response_due_idx").on(t.firstResponseDueAt),
+    index("tickets_resolution_due_idx").on(t.resolutionDueAt),
     // GIN indexes make filtering on any custom field or tag fast (Rule 7).
     index("tickets_custom_gin_idx").using("gin", t.custom),
     index("tickets_tags_gin_idx").using("gin", t.tags),
