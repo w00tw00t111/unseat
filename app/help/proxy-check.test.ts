@@ -37,6 +37,14 @@ describe("checkHelpArticle", () => {
     expect(new Set(targets)).toEqual(new Set(["https://help.acme-robotics.example/help/_/missing"]));
   });
 
+  it("passes the proxy's cleaned request headers through the 404 rewrite", async () => {
+    const headers = new Headers({ "x-unseat-client-ip": "203.0.113.7" });
+    const res = await checkHelpArticle(req(`/help/${DRAFT}`), headers);
+    expect(rewriteTarget(res)).toBe("https://help.acme-robotics.example/help/_/missing");
+    expect(res?.headers.get("x-middleware-override-headers")).toContain("x-unseat-client-ip");
+    expect(res?.headers.get("x-middleware-request-x-unseat-client-ip")).toBe("203.0.113.7");
+  });
+
   it("carries on when the database fails, so the page shows its own state", async () => {
     kb.fail = true;
     expect(await checkHelpArticle(req(`/help/${PUBLISHED}`))).toBeNull();

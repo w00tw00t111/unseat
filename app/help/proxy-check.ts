@@ -18,8 +18,12 @@ const HELP_ARTICLE = /^\/help\/([^/]+)$/;
  * Returns a 404 rewrite for drafts, unknown ids and malformed ids (all the
  * same page), or null to carry on: the article is published, the path isn't
  * a help article, or the database failed (the page then shows its own state).
+ *
+ * requestHeaders, when given, are the headers proxy.ts has already cleaned
+ * (its own client-IP header set or removed). Without them a rewrite forwards
+ * the client's original headers, so the page would see whatever was sent.
  */
-export async function checkHelpArticle(request: NextRequest): Promise<NextResponse | null> {
+export async function checkHelpArticle(request: NextRequest, requestHeaders?: Headers): Promise<NextResponse | null> {
   const match = HELP_ARTICLE.exec(request.nextUrl.pathname);
   if (!match) return null;
   let id: string;
@@ -37,5 +41,5 @@ export async function checkHelpArticle(request: NextRequest): Promise<NextRespon
   }
   // A path no route matches, so Next.js serves its not-found page with a
   // real 404 status.
-  return NextResponse.rewrite(new URL("/help/_/missing", request.url));
+  return NextResponse.rewrite(new URL("/help/_/missing", request.url), requestHeaders ? { request: { headers: requestHeaders } } : undefined);
 }

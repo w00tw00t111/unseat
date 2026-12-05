@@ -8,6 +8,7 @@
 import { sql } from "drizzle-orm";
 import { isEmailConfigured } from "@/lib/adapters/email";
 import { getDb, isDatabaseConfigured } from "@/lib/db/client";
+import { clientIpConfigFromEnv, clientIpSource, type ClientIpSource } from "@/lib/auth/client-ip";
 import { getSetting } from "@/lib/settings";
 
 export type DatabaseState = "not_configured" | "unreachable" | "not_migrated" | "ready";
@@ -24,6 +25,8 @@ export type SystemStatus = {
   appSecret: boolean; // a real APP_SECRET is set (not the stored fallback)
   ai: boolean; // an AI provider key is saved
   setupTokenRequired: boolean; // SETUP_TOKEN locks /setup
+  /** Where sign-in rate limits get each visitor's IP; "shared" = one bucket for everyone. */
+  clientIp: ClientIpSource;
 };
 
 /** Postgres error code for "table does not exist". */
@@ -75,6 +78,7 @@ export async function getStatus(): Promise<SystemStatus> {
     appSecret: Boolean(process.env.APP_SECRET?.trim()),
     ai: await aiKeySaved(db.database),
     setupTokenRequired: Boolean(process.env.SETUP_TOKEN),
+    clientIp: clientIpSource(clientIpConfigFromEnv()),
   };
 }
 

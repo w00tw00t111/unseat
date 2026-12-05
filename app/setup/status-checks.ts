@@ -89,5 +89,20 @@ export function toStatusChecks(status: SystemStatus): StatusCheck[] {
         ? "Stored AI keys and sessions are protected by your own secret."
         : "Set APP_SECRET. It encrypts stored AI keys and signs sign-in sessions.",
     },
+    {
+      id: "client-ip",
+      name: "Sign-in rate limits",
+      detail: "TRUSTED_PROXIES",
+      state: status.clientIp === "shared" ? "missing" : "ready",
+      hint: CLIENT_IP_HINTS[status.clientIp],
+    },
   ];
 }
+
+const CLIENT_IP_HINTS: Record<SystemStatus["clientIp"], string> = {
+  vercel: "Each visitor gets their own sign-in limit, using the address Vercel reports.",
+  header: "Each visitor gets their own sign-in limit, using the address in CLIENT_IP_HEADER.",
+  proxies: "Each visitor gets their own sign-in limit, using the address your proxy forwards.",
+  shared:
+    "Rate limits are shared: set TRUSTED_PROXIES. Until then, all visitors share one sign-in limit, so one person's failed attempts can lock others out for a minute. See docs/self-hosting.md.",
+};

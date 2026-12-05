@@ -23,6 +23,7 @@ import { getDb } from "@/lib/db/client";
 import { accounts, authRateLimits, sessions, users, verifications } from "@/lib/db/schema";
 import { sendInviteEmail, sendMagicLinkEmail } from "./auth-email";
 import { authBaseUrl } from "./base-url";
+import { CLIENT_IP_HEADER_NAME, clientIpConfigFromEnv, clientIpSource } from "./client-ip";
 
 /** Roles that may sign in to the app. Requesters may not. */
 export const STAFF_ROLES = ["admin", "agent"] as const;
@@ -54,6 +55,10 @@ function createAuth(secret: string) {
     advanced: {
       // Ids are UUIDs, like every other table.
       database: { generateId: "uuid" },
+      // The client's address for rate limits and session records comes only
+      // from the header proxy.ts sets (lib/auth/client-ip.ts), never from a
+      // client-sent X-Forwarded-For. No address: one shared bucket.
+      ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER_NAME] },
     },
     user: {
       additionalFields: {
@@ -115,9 +120,22 @@ export type Auth = ReturnType<typeof createAuth>;
 
 const cache = globalThis as unknown as { unseatAuth?: Promise<Auth> };
 
+/** Says once, at start-up, when sign-in limits can't tell visitors apart. */
+function warnAboutClientIp(): void {
+  if (process.env.NODE_ENV !== "production") return;
+  const config = clientIpConfigFromEnv();
+  if (config.invalid.length) console.warn(`TRUSTED_PROXIES: ignoring entries that aren't an address, range or hop count: ${config.invalid.join(", ")}`);
+  if (clientIpSource(config) === "shared") {
+    console.warn(
+      "Sign-in rate limits are shared by all visitors: no trusted source for the client's IP address. Set TRUSTED_PROXIES (see docs/self-hosting.md).",
+    );
+  }
+}
+
 /** The Better Auth instance, built once per server process. */
 export function getAuth(): Promise<Auth> {
   if (!cache.unseatAuth) {
+    warnAboutClientIp();
     cache.unseatAuth = getAuthSecret()
       .then(createAuth)
       .catch((err) => {

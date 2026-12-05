@@ -128,3 +128,25 @@ test("a requester (someone who only emails support) can't sign in", async ({ pag
   await page.goto("/tickets");
   await expect(page).toHaveURL(/\/login/);
 });
+
+test("a client can't choose the IP address sign-in limits are counted against", async ({ playwright, baseURL }) => {
+  // A fresh API client, so this sign-in has its own cookies.
+  const api = await playwright.request.newContext({ baseURL });
+  try {
+    // Forge both our internal header and X-Forwarded-For. This server has no
+    // TRUSTED_PROXIES, so proxy.ts must drop both.
+    const signedIn = await api.post("/api/auth/sign-in/email", {
+      headers: { "x-unseat-client-ip": "203.0.113.66", "x-forwarded-for": "203.0.113.7", origin: baseURL! },
+      data: { email: ADMIN.email, password: ADMIN.password },
+    });
+    expect(signedIn.ok()).toBe(true);
+
+    // Better Auth records the address it used on the new session.
+    const session = (await (await api.get("/api/auth/get-session")).json()) as { session: { ipAddress?: string | null } };
+    expect(session.session).toBeTruthy();
+    expect(session.session.ipAddress ?? "").not.toBe("203.0.113.66");
+    expect(session.session.ipAddress ?? "").not.toBe("203.0.113.7");
+  } finally {
+    await api.dispose();
+  }
+});

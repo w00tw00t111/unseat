@@ -13,10 +13,11 @@ const nothing: SystemStatus = {
   appSecret: false,
   ai: false,
   setupTokenRequired: false,
+  clientIp: "shared",
 };
 
 describe("toStatusChecks", () => {
-  it("lists all seven integrations in a stable order", () => {
+  it("lists all eight checks in a stable order", () => {
     expect(toStatusChecks(nothing).map((c) => c.id)).toEqual([
       "database",
       "email",
@@ -25,6 +26,7 @@ describe("toStatusChecks", () => {
       "ai",
       "cron",
       "app-secret",
+      "client-ip",
     ]);
   });
 
@@ -53,7 +55,17 @@ describe("toStatusChecks", () => {
       appSecret: true,
       ai: true,
       setupTokenRequired: false,
+      clientIp: "vercel",
     };
     expect(toStatusChecks(all).every((c) => c.state === "ready")).toBe(true);
+  });
+
+  it("warns when sign-in limits are shared, and names the fix", () => {
+    const row = toStatusChecks(nothing).find((c) => c.id === "client-ip")!;
+    expect(row.state).toBe("missing");
+    expect(row.hint).toContain("Rate limits are shared: set TRUSTED_PROXIES");
+    for (const clientIp of ["vercel", "header", "proxies"] as const) {
+      expect(toStatusChecks({ ...nothing, clientIp }).find((c) => c.id === "client-ip")!.state).toBe("ready");
+    }
   });
 });
