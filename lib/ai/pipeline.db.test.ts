@@ -13,7 +13,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { systemActor } from "@/lib/auth/actor";
 import type { Db } from "@/lib/db/client";
-import { aiRuns, fieldDefinitions, jobs, messages, ticketEvents, tickets, users } from "@/lib/db/schema";
+import { aiRuns, jobs, messages, ticketEvents, tickets, users } from "@/lib/db/schema";
 import { createTempDatabase } from "@/test/temp-database";
 
 const run = promisify(execFile);
@@ -55,20 +55,15 @@ describe("AI pipeline (mock provider, real database)", () => {
     const hits = await kb.search(systemActor(), { query: "reset password", limit: 1 });
     passwordArticleId = hits.items[0].id;
 
-    // fields.save isn't built yet, so the definition is inserted directly.
-    await db.insert(fieldDefinitions).values({
-      entity: "ticket",
-      key: "device_type",
+    const fields = await import("@/lib/services/fields");
+    const deviceType = await fields.save(systemActor(), {
       label: "Device type",
       description: "The kind of device the problem is about.",
       type: "dropdown",
-      options: [
-        { value: "laptop", label: "Laptop" },
-        { value: "phone", label: "Phone" },
-        { value: "printer", label: "Printer" },
-      ],
+      options: [{ label: "Laptop" }, { label: "Phone" }, { label: "Printer" }],
       aiFillable: true,
     });
+    expect(deviceType.key).toBe("device_type");
     const [agent] = await db
       .insert(users)
       .values({ email: "sam@acme-robotics.example", name: "Sam Rivera", role: "agent" })

@@ -6,7 +6,6 @@ import { aiActor } from "@/lib/auth/actor";
 import * as aiService from "@/lib/services/ai";
 import * as fields from "@/lib/services/fields";
 import * as kb from "@/lib/services/kb";
-import { NotImplemented } from "@/lib/services/shared";
 import * as tickets from "@/lib/services/tickets";
 import { publicArticleUrl } from "./links";
 import type { PipelineDeps, TicketPatch } from "./pipeline";
@@ -30,15 +29,7 @@ export function pipelineDeps(): PipelineDeps {
     },
 
     async fillableFields() {
-      let defs: { key: string; label: string; description: string | null; type: string; options: { value: string; label: string }[]; aiFillable: boolean; archived: boolean }[];
-      try {
-        defs = await fields.list(actor, { entity: "ticket" });
-      } catch (err) {
-        // TODO(step5): drop this fallback once fields.list is built. Until
-        // then, read the active definitions through the ticket service.
-        if (!(err instanceof NotImplemented)) throw err;
-        defs = (await tickets.activeTicketFields()).map((d) => ({ ...d, archived: d.archivedAt !== null }));
-      }
+      const defs = await fields.list(actor, { entity: "ticket" });
       return defs
         .filter((d) => d.aiFillable && !d.archived)
         .map((d) => ({ key: d.key, label: d.label, description: d.description, type: d.type, options: d.options, aiFillable: d.aiFillable, archived: d.archived }));
