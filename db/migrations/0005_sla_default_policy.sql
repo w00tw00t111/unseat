@@ -1,0 +1,2 @@
+ALTER TABLE "sla_policies" ADD COLUMN "is_default" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX "sla_policies_one_default_uidx" ON "sla_policies" USING btree ("is_default") WHERE "sla_policies"."is_default";

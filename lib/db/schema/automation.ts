@@ -68,19 +68,27 @@ export const businessCalendars = pgTable("business_calendars", {
 
 // First enabled policy (by position) whose conditions match applies. A
 // default policy always exists.
-export const slaPolicies = pgTable("sla_policies", {
-  id: id(),
-  name: text("name").notNull(),
-  position: integer("position").notNull().default(0),
-  enabled: boolean("enabled").notNull().default(true),
-  // Same shape as workflow conditions.
-  conditions: jsonb("conditions").notNull().default({}),
-  // Per priority: { urgent: { firstResponseMinutes, resolutionMinutes }, ... }
-  targets: jsonb("targets").notNull().default({}),
-  calendarId: uuid("calendar_id").references(() => businessCalendars.id),
-  escalations: jsonb("escalations").notNull().default({}),
-  ...timestamps(),
-});
+export const slaPolicies = pgTable(
+  "sla_policies",
+  {
+    id: id(),
+    name: text("name").notNull(),
+    position: integer("position").notNull().default(0),
+    enabled: boolean("enabled").notNull().default(true),
+    // Same shape as workflow conditions.
+    conditions: jsonb("conditions").notNull().default({}),
+    // Per priority: { urgent: { firstResponseMinutes, resolutionMinutes }, ... }
+    targets: jsonb("targets").notNull().default({}),
+    calendarId: uuid("calendar_id").references(() => businessCalendars.id),
+    escalations: jsonb("escalations").notNull().default({}),
+    // The fallback policy: matches every ticket, can't be disabled or deleted.
+    // Marked explicitly so renaming or reordering it can't lose it.
+    isDefault: boolean("is_default").notNull().default(false),
+    ...timestamps(),
+  },
+  // At most one default; creating it twice at once fails instead of duplicating.
+  (t) => [uniqueIndex("sla_policies_one_default_uidx").on(t.isDefault).where(sql`${t.isDefault}`)],
+);
 
 // Retry queue drained by /api/internal/sweep (Rule 5).
 export const jobs = pgTable(
