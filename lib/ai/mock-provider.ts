@@ -1,0 +1,180 @@
+// A pretend AI provider that returns canned answers.
+//
+// Tests, CI, e2e runs and keyless demos use it (set AI_PROVIDER=mock), so the
+// whole pipeline runs without an API key and without spending money. It reads
+// the same prompts a real model gets and picks a fixture with simple keyword
+// rules, which makes the demo believable and the tests deterministic.
+//
+// It is never offered in the settings screen.
+
+import type { LanguageModel } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
+import type { AIProvider } from "./provider";
+
+type Prompt = { system: string; user: string };
+
+/** Builds a model that answers every call with respond(prompt), as JSON. */
+export function fixtureModel(respond: (prompt: Prompt) => unknown, modelId = "mock-model"): LanguageModel {
+  return new MockLanguageModelV4({
+    provider: "mock",
+    modelId,
+    doGenerate: async (options) => {
+      let system = "";
+      let user = "";
+      for (const message of options.prompt) {
+        if (message.role === "system") system += message.content;
+        if (message.role === "user") {
+          for (const part of message.content) if (part.type === "text") user += part.text;
+        }
+      }
+      const text = JSON.stringify(respond({ system, user }));
+      // Rough token counts (4 characters per token) so cost reports have numbers.
+      const inTokens = Math.ceil((system.length + user.length) / 4);
+      const outTokens = Math.ceil(text.length / 4);
+      return {
+        content: [{ type: "text", text }],
+        finishReason: { unified: "stop", raw: undefined },
+        usage: {
+          inputTokens: { total: inTokens, noCache: inTokens, cacheRead: undefined, cacheWrite: undefined },
+          outputTokens: { total: outTokens, text: outTokens, reasoning: undefined },
+        },
+        warnings: [],
+      };
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Fixture rules
+// ---------------------------------------------------------------------------
+
+/** The customer's own words (inside the untrusted blocks). */
+function customerText(user: string): string {
+  const blocks = [...user.matchAll(/<untrusted_customer_text[^>]*>([\s\S]*?)<\/untrusted_customer_text>/g)];
+  return blocks.map((b) => b[1]).join("\n").trim();
+}
+
+const HARDWARE = /laptop|screen|keyboard|broken|cracked|won'?t (turn on|boot|start)|hardware|monitor|spilled/i;
+const ACCESS = /password|locked out|log ?in|sign ?in|mfa|two-factor|authenticator/i;
+const NETWORK = /vpn|wi-?fi|network|internet|connect/i;
+const PRINTING = /printer|print|scan/i;
+
+function triage(user: string) {
+  const text = customerText(user);
+  const subject = /Subject: (.*)/.exec(text)?.[1]?.trim() ?? "";
+  let category = "General";
+  let query = subject || text.slice(0, 80);
+  let priority: "low" | "normal" | "high" | "urgent" = "normal";
+  if (HARDWARE.test(text)) [category, query, priority] = ["Hardware", "broken laptop repair or replacement", "high"];
+  else if (ACCESS.test(text)) [category, query] = ["Access", "reset password"];
+  else if (NETWORK.test(text)) [category, query] = ["Network", "vpn connection"];
+  else if (PRINTING.test(text)) [category, query] = ["Printing", "printer"];
+  if (/urgent|asap|outage|down for everyone/i.test(text)) priority = "urgent";
+
+  // Fill a dropdown when one of its options is mentioned in the email.
+  const fieldsJson = /Fillable fields \(JSON\): (.*)/.exec(user)?.[1] ?? "[]";
+  let fields: { key: string; type: string; options?: string[] }[] = [];
+  try {
+    fields = JSON.parse(fieldsJson);
+  } catch {
+    fields = [];
+  }
+  const custom: { key: string; value: string }[] = [];
+  for (const field of fields) {
+    if (field.type !== "dropdown" || !field.options) continue;
+    const hit = field.options.find((o) => new RegExp(`\\b${o.replace(/[^a-z0-9]/gi, ".?")}\\b`, "i").test(text));
+    if (hit) custom.push({ key: field.key, value: hit });
+  }
+
+  return {
+    category,
+    priority,
+    urgency_reason: priority === "normal" ? "Routine request." : `Customer is blocked (${category.toLowerCase()}).`,
+    language: "en",
+    custom,
+    search_query: query,
+  };
+}
+
+function summary(user: string) {
+  const text = customerText(user).replace(/Subject: .*\n?/g, "").replace(/\s+/g, " ").trim();
+  const first = text.split(/(?<=[.!?])\s/).slice(0, 2).join(" ");
+  return { summary: (first || "Customer request.").slice(0, 300) };
+}
+
+function articles(user: string) {
+  return [...user.matchAll(/<article id="([^"]+)" title="([^"]*)">\n([\s\S]*?)\n<\/article>/g)].map((m) => ({
+    id: m[1],
+    title: m[2],
+    body: m[3],
+  }));
+}
+
+function answer(user: string) {
+  const text = customerText(user);
+  const found = articles(user);
+  if (HARDWARE.test(text) || found.length === 0) {
+    return {
+      decision: "handoff",
+      answer_md: null,
+      cited_article_ids: [],
+      confidence: 0.3,
+      reason: found.length ? "Physical hardware problem needs an agent." : "No article covers this.",
+    };
+  }
+  const best = found[0];
+  const steps = best.body.split("\n").filter((l) => /^\s*(\d+[.)]|[-*])\s/.test(l)).slice(0, 6);
+  return {
+    decision: "answer",
+    answer_md: `Hi,\n\nThanks for reaching out. Here is how to sort this out, from our guide "${best.title}":\n\n${steps.join("\n") || best.body.slice(0, 600)}\n\nReply to this email if that doesn't solve it and a person will help.`,
+    cited_article_ids: [best.id],
+    confidence: 0.92,
+    reason: `The article "${best.title}" covers this question.`,
+  };
+}
+
+function draft(user: string) {
+  const agentsJson = /Agents \(JSON\): (.*)/.exec(user)?.[1] ?? "[]";
+  let agents: { id: string; name: string }[] = [];
+  try {
+    agents = JSON.parse(agentsJson);
+  } catch {
+    agents = [];
+  }
+  return {
+    draft_md:
+      "Hi,\n\nThanks for letting us know, and sorry about the trouble. We've logged this and a member of the IT team will follow up today with next steps.\n\nCould you reply with your device's asset tag, if you have it?\n\nBest regards,\nIT Support",
+    suggested_assignee_id: agents[0]?.id ?? null,
+    reason: agents[0] ? `${agents[0].name} is available.` : "No agents listed.",
+  };
+}
+
+function improveReply(user: string) {
+  const reply = user.split("Agent's reply to improve:\n")[1]?.trim() ?? "";
+  const body = reply.charAt(0).toUpperCase() + reply.slice(1);
+  return { reply_md: `Hi,\n\n${body}${/[.!?]$/.test(body) ? "" : "."}\n\nBest regards,\nIT Support` };
+}
+
+/** Picks the fixture from the "Task: <step>." line every system prompt starts with. */
+export function respondWithFixture({ system, user }: Prompt): unknown {
+  const task = /Task: (\w+)/.exec(system)?.[1];
+  switch (task) {
+    case "triage":
+      return triage(user);
+    case "summary":
+      return summary(user);
+    case "answer":
+      return answer(user);
+    case "draft":
+      return draft(user);
+    case "improve_reply":
+      return improveReply(user);
+    default:
+      throw new Error(`Mock provider has no fixture for task "${task}"`);
+  }
+}
+
+export const mockProvider: AIProvider = {
+  id: "mock",
+  model: (modelId: string) => fixtureModel(respondWithFixture, modelId),
+};

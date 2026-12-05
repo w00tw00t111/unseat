@@ -1,0 +1,423 @@
+// The AI pipeline (prod Section 10): triage, summary, KB search, answer or
+// hand off, draft.
+//
+// Intake calls runAiPipeline from processTicketJob after workflows run.
+//
+// Safe to call twice for the same message. Each step records an ai_step event
+// tagged with the message id; a retry skips steps that already finished, and
+// before writing a reply or draft we check the thread for one the AI already
+// wrote. Throwing means "retry later" (intake keeps the job pending).
+//
+// Rule 8: the model only returns structured objects. This file decides what to
+// apply, and applies it as aiActor() through services (see pipeline-deps.ts).
+// Rule 9: customer text is wrapped as untrusted data in every prompt.
+
+import { generateText, Output, type LanguageModel } from "ai";
+import type { z } from "zod";
+import { ValidationFailed } from "@/lib/errors";
+import { decideAutoSend, filterAiCustomValues, type FieldDefForGuard } from "./guard";
+import { answerPrompt, draftPrompt, summaryPrompt, triagePrompt, type ArticleForPrompt, type PromptMessage, type ThreadMessage } from "./prompts";
+import { toEmailText } from "./plain-text";
+import { AnswerOutput, DraftOutput, SummaryOutput, TriageOutput, type AiRunStep } from "./schemas";
+
+export type PipelineTrigger = "ticket.created" | "reply.received";
+
+export type PipelineResult = {
+  status: "done" | "skipped" | "busy";
+  /** Field keys the AI changed, e.g. ["category", "priority", "custom.device_type"]. */
+  changedFields: string[];
+};
+
+export type PipelineInput = { ticketId: string; messageId: string; trigger: PipelineTrigger };
+
+// ---------------------------------------------------------------------------
+// What the pipeline needs from the rest of the app. The real implementation
+// (pipeline-deps.ts) calls services as aiActor(); tests pass fakes.
+// ---------------------------------------------------------------------------
+
+export type PipelineMessage = ThreadMessage & {
+  id: string;
+  visibility: "public" | "internal";
+  createdAt: string;
+};
+
+export type TicketPatch = {
+  category?: string | null;
+  priority?: "low" | "normal" | "high" | "urgent";
+  summary?: string;
+  status?: "resolved";
+  custom?: Record<string, unknown>;
+};
+
+export type StepRecord = {
+  step: AiRunStep;
+  provider: string;
+  model: string;
+  inputSummary: string;
+  output: unknown;
+  inputTokens: number;
+  outputTokens: number;
+  latencyMs: number;
+  status: "ok" | "error" | "skipped";
+  error?: string | null;
+  meta?: Record<string, unknown>;
+};
+
+export interface PipelineDeps {
+  resolveModel(): Promise<{ provider: string; modelId: string; model: LanguageModel } | null>;
+  claim(ticketId: string): Promise<
+    { outcome: "claimed"; ticket: { id: string; number: number; subject: string; requesterId: string } } | { outcome: "busy" | "missing" }
+  >;
+  setState(ticketId: string, state: "done" | "failed", meta?: Record<string, unknown>): Promise<void>;
+  markSkipped(ticketId: string): Promise<void>;
+  findCompletedStep(ticketId: string, messageId: string, step: string): Promise<Record<string, unknown> | null>;
+  recordRun(ticketId: string, messageId: string, run: StepRecord): Promise<void>;
+  autoSendSettings(): Promise<{ autoSend: boolean; threshold: number }>;
+  thread(ticketNumber: number): Promise<PipelineMessage[]>;
+  previousSubjects(requesterId: string, ticketNumber: number): Promise<string[]>;
+  fillableFields(): Promise<(FieldDefForGuard & { label: string; description: string | null })[]>;
+  agents(): Promise<{ id: string; name: string }[]>;
+  searchKb(query: string): Promise<ArticleForPrompt[]>;
+  publishedArticles(ids: string[]): Promise<ArticleForPrompt[]>;
+  /** Applies the patch; returns the field keys that actually changed. */
+  updateTicket(ticketNumber: number, patch: TicketPatch): Promise<string[]>;
+  addDraft(ticketNumber: number, bodyMd: string): Promise<void>;
+  reply(ticketNumber: number, bodyMd: string, citedArticleIds: string[], confidence: number): Promise<void>;
+  /** A link customers can open for a published article, or null if none. */
+  articleUrl(articleId: string): string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+export async function runAiPipeline(input: PipelineInput): Promise<PipelineResult> {
+  // Loaded lazily so unit tests of runAiPipelineWith never import the database.
+  const { pipelineDeps } = await import("./pipeline-deps");
+  return runAiPipelineWith(pipelineDeps(), input);
+}
+
+export async function runAiPipelineWith(deps: PipelineDeps, input: PipelineInput): Promise<PipelineResult> {
+  const ai = await deps.resolveModel();
+  if (!ai) {
+    // No key: the app works as a plain helpdesk (prod Section 10).
+    await deps.markSkipped(input.ticketId);
+    return { status: "skipped", changedFields: [] };
+  }
+
+  const claim = await deps.claim(input.ticketId);
+  if (claim.outcome !== "claimed") {
+    // "busy": another copy is working this ticket; intake retries in a minute.
+    return { status: claim.outcome === "busy" ? "busy" : "skipped", changedFields: [] };
+  }
+
+  const run = new PipelineRun(deps, ai, claim.ticket, input.messageId);
+  try {
+    if (input.trigger === "reply.received") {
+      await run.summary();
+    } else {
+      await run.fullPipeline();
+    }
+    await deps.setState(input.ticketId, "done");
+    return { status: "done", changedFields: [...new Set(run.changedFields)] };
+  } catch (err) {
+    await deps.setState(input.ticketId, "failed", { error: (err as Error).message?.slice(0, 300) }).catch(() => {});
+    throw err;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// One run of the pipeline for one ticket and one triggering message
+// ---------------------------------------------------------------------------
+
+type Ticket = { id: string; number: number; subject: string; requesterId: string };
+type Model = { provider: string; modelId: string; model: LanguageModel };
+
+class PipelineRun {
+  changedFields: string[] = [];
+  private threadCache: PipelineMessage[] | null = null;
+
+  constructor(
+    private deps: PipelineDeps,
+    private ai: Model,
+    private ticket: Ticket,
+    private messageId: string,
+  ) {}
+
+  async fullPipeline(): Promise<void> {
+    const triage = await this.triage();
+    await this.summary();
+    const articles = await this.kbSearch(triage.searchQuery || this.ticket.subject);
+    const answer = await this.answer(articles);
+
+    const offered = articles.map((a) => a.id);
+    const cited = answer.cited_article_ids.filter((id) => offered.includes(id));
+    const published = (await this.deps.publishedArticles(cited)).map((a) => a.id);
+    const decision = decideAutoSend({
+      settings: await this.deps.autoSendSettings(),
+      answer,
+      offeredArticleIds: offered,
+      publishedArticleIds: published,
+    });
+
+    if (decision.allowed) {
+      await this.sendReply(answer, decision.citedArticleIds, articles);
+    } else if (answer.decision === "answer" && answer.answer_md) {
+      // A good answer the admin hasn't allowed to auto-send becomes the draft.
+      await this.saveDraft("draft", withSources(answer.answer_md, cited, articles, this.deps), {
+        source: "answer",
+        reason: decision.reason,
+        citedArticleIds: cited,
+      });
+    } else {
+      await this.handoffDraft(triage, articles);
+    }
+  }
+
+  // Step 1 ------------------------------------------------------------------
+  private async triage(): Promise<{ category: string | null; priority: string; searchQuery: string }> {
+    const done = await this.deps.findCompletedStep(this.ticket.id, this.messageId, "triage");
+    if (done) {
+      this.changedFields.push(...((done.changedFields as string[]) ?? []));
+      return {
+        category: (done.category as string | null) ?? null,
+        priority: (done.priority as string) ?? "normal",
+        searchQuery: (done.searchQuery as string) ?? "",
+      };
+    }
+
+    const thread = await this.thread();
+    const trigger = thread.find((m) => m.id === this.messageId) ?? thread.find((m) => m.direction === "in");
+    const fields = (await this.deps.fillableFields()).filter((f) => f.aiFillable && !f.archived);
+    const prompt = triagePrompt({
+      subject: this.ticket.subject,
+      body: trigger?.bodyText ?? "",
+      fields,
+      previousSubjects: await this.deps.previousSubjects(this.ticket.requesterId, this.ticket.number),
+    });
+
+    const result = await this.call("triage", TriageOutput, prompt, async (output) => {
+      const custom = filterAiCustomValues(output.custom, fields);
+      const patch: TicketPatch = { category: output.category, priority: output.priority };
+      if (Object.keys(custom.accepted).length) patch.custom = custom.accepted;
+      const changed = await this.deps.updateTicket(this.ticket.number, patch);
+      this.changedFields.push(...changed);
+      return {
+        changedFields: changed,
+        rejectedCustom: custom.rejected,
+        category: output.category,
+        priority: output.priority,
+        urgencyReason: output.urgency_reason,
+        language: output.language,
+        searchQuery: output.search_query,
+      };
+    });
+    return { category: result.category, priority: result.priority, searchQuery: result.search_query };
+  }
+
+  // Step 2 ------------------------------------------------------------------
+  async summary(): Promise<void> {
+    if (await this.deps.findCompletedStep(this.ticket.id, this.messageId, "summary")) return;
+    const prompt = summaryPrompt({ subject: this.ticket.subject, thread: await this.thread() });
+    await this.call("summary", SummaryOutput, prompt, async (output) => {
+      // The header summary isn't a workflow field, so it isn't reported as changed.
+      await this.deps.updateTicket(this.ticket.number, { summary: output.summary });
+      return { summary: output.summary };
+    });
+  }
+
+  // Step 3 (Postgres full-text search, no model call) ------------------------
+  private async kbSearch(query: string): Promise<ArticleForPrompt[]> {
+    const done = await this.deps.findCompletedStep(this.ticket.id, this.messageId, "kb_search");
+    if (done) {
+      // Re-read the same articles; any that were unpublished since drop out.
+      return this.deps.publishedArticles((done.articleIds as string[]) ?? []);
+    }
+    const started = Date.now();
+    const articles = (await this.deps.searchKb(query)).slice(0, 3);
+    await this.deps.recordRun(this.ticket.id, this.messageId, {
+      step: "kb_search",
+      provider: "postgres",
+      model: "full-text search",
+      inputSummary: `Query: ${query}`,
+      output: { articleIds: articles.map((a) => a.id) },
+      inputTokens: 0,
+      outputTokens: 0,
+      latencyMs: Date.now() - started,
+      status: "ok",
+      meta: { query, articleIds: articles.map((a) => a.id), articleTitles: articles.map((a) => a.title) },
+    });
+    return articles;
+  }
+
+  // Step 4 ------------------------------------------------------------------
+  private async answer(articles: ArticleForPrompt[]): Promise<AnswerOutput> {
+    const done = await this.deps.findCompletedStep(this.ticket.id, this.messageId, "answer");
+    if (done?.answer) return AnswerOutput.parse(done.answer);
+    const prompt = answerPrompt({ subject: this.ticket.subject, thread: await this.thread(), articles });
+    const output = await this.call("answer", AnswerOutput, prompt, async (o) => ({
+      decision: o.decision,
+      confidence: o.confidence,
+      citedArticleIds: o.cited_article_ids,
+      reason: o.reason,
+      answer: o,
+    }));
+    return output;
+  }
+
+  private async sendReply(answer: AnswerOutput, cited: string[], articles: ArticleForPrompt[]): Promise<void> {
+    const done = await this.deps.findCompletedStep(this.ticket.id, this.messageId, "reply");
+    if (done) {
+      this.changedFields.push(...((done.changedFields as string[]) ?? []));
+      return;
+    }
+    // Crash safety: if a reply already went out for this message, don't send twice.
+    if (!(await this.aiAlreadyWrote("public"))) {
+      const body = withSources(answer.answer_md ?? "", cited, articles, this.deps);
+      await this.deps.reply(this.ticket.number, body, cited, answer.confidence);
+    }
+    // Resolving can be refused, e.g. a field marked "required to resolve" is
+    // empty. The reply already went out, so leave the ticket open for an
+    // agent instead of failing (a retry would hit the same rule forever).
+    let changed: string[] = [];
+    let resolveSkipped: string | null = null;
+    try {
+      changed = await this.deps.updateTicket(this.ticket.number, { status: "resolved" });
+    } catch (err) {
+      if (!(err instanceof ValidationFailed)) throw err;
+      resolveSkipped = err.issues.status ?? err.message;
+    }
+    this.changedFields.push(...changed);
+    await this.deps.recordRun(this.ticket.id, this.messageId, {
+      step: "reply",
+      provider: this.ai.provider,
+      model: this.ai.modelId,
+      inputSummary: "Auto-send: grounded answer above the confidence threshold",
+      output: { citedArticleIds: cited },
+      inputTokens: 0,
+      outputTokens: 0,
+      latencyMs: 0,
+      status: "ok",
+      meta: { citedArticleIds: cited, confidence: answer.confidence, changedFields: changed, ...(resolveSkipped ? { resolveSkipped } : {}) },
+    });
+  }
+
+  // Step 5 ------------------------------------------------------------------
+  private async handoffDraft(triage: { category: string | null; priority: string }, articles: ArticleForPrompt[]): Promise<void> {
+    if (await this.deps.findCompletedStep(this.ticket.id, this.messageId, "draft")) return;
+    const agents = await this.deps.agents();
+    const prompt = draftPrompt({ subject: this.ticket.subject, thread: await this.thread(), triage, articles, agents });
+    await this.call("draft", DraftOutput, prompt, async (output) => {
+      // Only an id from the list we gave counts; anything else is ignored.
+      const suggested = agents.find((a) => a.id === output.suggested_assignee_id) ?? null;
+      if (!(await this.aiAlreadyWrote("internal"))) await this.deps.addDraft(this.ticket.number, toEmailText(output.draft_md));
+      return { source: "handoff", suggestedAssignee: suggested, reason: output.reason };
+    });
+  }
+
+  private async saveDraft(step: AiRunStep, bodyMd: string, meta: Record<string, unknown>): Promise<void> {
+    if (await this.deps.findCompletedStep(this.ticket.id, this.messageId, step)) return;
+    if (!(await this.aiAlreadyWrote("internal"))) await this.deps.addDraft(this.ticket.number, bodyMd);
+    await this.deps.recordRun(this.ticket.id, this.messageId, {
+      step,
+      provider: this.ai.provider,
+      model: this.ai.modelId,
+      inputSummary: "Draft from the answer step",
+      output: { draftMd: bodyMd },
+      inputTokens: 0,
+      outputTokens: 0,
+      latencyMs: 0,
+      status: "ok",
+      meta,
+    });
+  }
+
+  // Helpers -----------------------------------------------------------------
+
+  private async thread(): Promise<PipelineMessage[]> {
+    // Only public messages: internal notes and old drafts aren't part of the
+    // conversation with the customer.
+    this.threadCache ??= (await this.deps.thread(this.ticket.number)).filter((m) => m.visibility === "public");
+    return this.threadCache;
+  }
+
+  /** Did the AI already write a message of this kind after the triggering message? */
+  private async aiAlreadyWrote(visibility: "public" | "internal"): Promise<boolean> {
+    const all = await this.deps.thread(this.ticket.number);
+    const trigger = all.find((m) => m.id === this.messageId);
+    const since = trigger ? Date.parse(trigger.createdAt) : 0;
+    return all.some((m) => m.authorType === "ai" && m.visibility === visibility && Date.parse(m.createdAt) >= since);
+  }
+
+  /**
+   * Calls the model for one step, validates the output against the step's
+   * schema, applies it, and records ai_runs + an ai_step event. A provider or
+   * validation error is recorded and rethrown, so the job retries.
+   */
+  private async call<S extends z.ZodType, M extends Record<string, unknown>>(
+    step: AiRunStep,
+    schema: S,
+    prompt: PromptMessage,
+    apply: (output: z.infer<S>) => Promise<M>,
+  ): Promise<z.infer<S>> {
+    const started = Date.now();
+    const base = {
+      step,
+      provider: this.ai.provider,
+      model: this.ai.modelId,
+      inputSummary: `Ticket #${this.ticket.number}: ${this.ticket.subject}`.slice(0, 200),
+    };
+    let output: z.infer<S>;
+    let usage = { inputTokens: 0, outputTokens: 0 };
+    try {
+      const result = await generateText({
+        model: this.ai.model,
+        system: prompt.system,
+        prompt: prompt.prompt,
+        output: Output.object({ schema }),
+        maxRetries: 2,
+        abortSignal: AbortSignal.timeout(60_000),
+      });
+      output = result.output as z.infer<S>;
+      usage = { inputTokens: result.usage.inputTokens ?? 0, outputTokens: result.usage.outputTokens ?? 0 };
+    } catch (err) {
+      await this.deps.recordRun(this.ticket.id, this.messageId, {
+        ...base,
+        output: null,
+        ...usage,
+        latencyMs: Date.now() - started,
+        status: "error",
+        error: (err as Error).message ?? "AI call failed",
+      });
+      throw err;
+    }
+    const meta = await apply(output);
+    await this.deps.recordRun(this.ticket.id, this.messageId, {
+      ...base,
+      output,
+      ...usage,
+      latencyMs: Date.now() - started,
+      status: "ok",
+      meta,
+    });
+    return output;
+  }
+}
+
+/** Adds "Sources" links under an answer so every claim points to an article. */
+export function withSources(
+  answerMd: string,
+  citedIds: string[],
+  articles: ArticleForPrompt[],
+  deps: Pick<PipelineDeps, "articleUrl">,
+): string {
+  // Replies are plain-text email (see plain-text.ts).
+  const answer = toEmailText(answerMd);
+  const cited = articles.filter((a) => citedIds.includes(a.id));
+  if (!cited.length) return answer;
+  const lines = cited.map((a) => {
+    const url = deps.articleUrl(a.id);
+    return url ? `- ${a.title}: ${url}` : `- ${a.title}`;
+  });
+  return `${answer}\n\nSources:\n${lines.join("\n")}`;
+}
