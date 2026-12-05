@@ -18,12 +18,9 @@ const SECTIONS: Section[] = [
 ];
 const ADMIN_SECTIONS: Section[] = [{ href: "/reports/wallboards", label: "Wallboards", match: (p) => p.startsWith("/reports/wallboards") }];
 
-// The pages built so far (Live and Wallboards arrive with the live board).
-const BUILT = ["/reports", "/reports/saved", "/reports/dashboards"];
-
 export function ReportsNav({ isAdmin }: { isAdmin: boolean }) {
   const pathname = usePathname();
-  const all = [...SECTIONS, ...(isAdmin ? ADMIN_SECTIONS : [])].filter((s) => BUILT.includes(s.href));
+  const all = [...SECTIONS, ...(isAdmin ? ADMIN_SECTIONS : [])];
   return (
     <nav aria-label="Reports">
       <ul className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1">
