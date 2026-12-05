@@ -5,7 +5,7 @@
 // as a volume so raw emails and attachments survive a container restart.
 
 import { createReadStream } from "node:fs";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import type { BlobStore } from "./types";
@@ -49,6 +49,16 @@ export function createLocalBlobStore(root = localBlobRoot()): BlobStore {
     },
     async delete(key) {
       await rm(safeBlobPath(root, key), { force: true });
+    },
+    async head(key) {
+      try {
+        const info = await stat(safeBlobPath(root, key));
+        // Local files don't keep their type; the database row has it.
+        return info.isFile() ? { size: info.size, contentType: "application/octet-stream" } : null;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw err;
+      }
     },
   };
 }

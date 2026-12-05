@@ -122,8 +122,9 @@ test("the AI helpers summarize the thread and improve a reply, with Undo", async
   await reply.fill(draft);
   await page.getByRole("button", { name: "Improve reply" }).click();
   await expect(page.getByRole("status").filter({ hasText: "Reply improved. Check it before sending." })).toBeVisible();
-  await expect(reply).not.toHaveValue(draft);
+  // The box is a rich editor (not an input), so its words are checked as text.
+  await expect(reply).not.toHaveText(draft);
   await page.getByRole("button", { name: "Undo improvement" }).click();
-  await expect(reply).toHaveValue(draft);
+  await expect(reply).toHaveText(draft);
   await expect(page.getByRole("button", { name: "Improve reply" })).toBeVisible();
 });

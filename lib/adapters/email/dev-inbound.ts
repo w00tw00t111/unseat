@@ -28,6 +28,18 @@ export const DevInboundJson = z.object({
   references: z.array(z.string()).or(z.string()).optional(),
   /** Extra headers, e.g. { "Auto-Submitted": "auto-replied" } to test loop protection. */
   headers: z.record(z.string(), z.string()).optional(),
+  /** Files. With contentId a file is inline: the HTML shows it as <img src="cid:...">. */
+  attachments: z
+    .array(
+      z.object({
+        filename: z.string().min(1),
+        contentType: z.string().min(3),
+        contentBase64: z.string(),
+        contentId: z.string().optional(),
+      }),
+    )
+    .max(20)
+    .optional(),
 });
 export type DevInboundJson = z.infer<typeof DevInboundJson>;
 
@@ -61,24 +73,45 @@ export function buildEml(input: DevInboundJson): string {
   }
   headers.push("MIME-Version: 1.0");
 
-  if (input.html) {
-    const boundary = `unseat-${crypto.randomUUID()}`;
-    headers.push(`Content-Type: multipart/alternative; boundary="${boundary}"`);
-    const parts = [
+  const body = bodyPart(input);
+  if (!input.attachments?.length) return `${[...headers, ...body.headers].join("\r\n")}\r\n\r\n${body.content}\r\n`;
+
+  // With files: multipart/mixed holding the body, then each file.
+  const boundary = `unseat-mixed-${crypto.randomUUID()}`;
+  headers.push(`Content-Type: multipart/mixed; boundary="${boundary}"`);
+  const parts = [`--${boundary}`, ...body.headers, "", body.content];
+  for (const file of input.attachments) {
+    const name = oneLine(file.filename).replace(/"/g, "");
+    parts.push(
       `--${boundary}`,
-      "Content-Type: text/plain; charset=utf-8",
+      `Content-Type: ${oneLine(file.contentType)}; name="${name}"`,
+      "Content-Transfer-Encoding: base64",
+      `Content-Disposition: ${file.contentId ? "inline" : "attachment"}; filename="${name}"`,
+      ...(file.contentId ? [`Content-ID: <${oneLine(file.contentId).replace(/[<>]/g, "")}>`] : []),
       "",
-      input.text,
-      `--${boundary}`,
-      "Content-Type: text/html; charset=utf-8",
-      "",
-      input.html,
-      `--${boundary}--`,
-    ];
-    return `${headers.join("\r\n")}\r\n\r\n${parts.join("\r\n")}\r\n`;
+      (file.contentBase64.replace(/\s+/g, "").match(/.{1,76}/g) ?? []).join("\r\n"),
+    );
   }
-  headers.push("Content-Type: text/plain; charset=utf-8");
-  return `${headers.join("\r\n")}\r\n\r\n${input.text}\r\n`;
+  parts.push(`--${boundary}--`);
+  return `${headers.join("\r\n")}\r\n\r\n${parts.join("\r\n")}\r\n`;
+}
+
+/** The text (and HTML) body: its own headers and content. */
+function bodyPart(input: DevInboundJson): { headers: string[]; content: string } {
+  if (!input.html) return { headers: ["Content-Type: text/plain; charset=utf-8"], content: input.text };
+  const boundary = `unseat-${crypto.randomUUID()}`;
+  const content = [
+    `--${boundary}`,
+    "Content-Type: text/plain; charset=utf-8",
+    "",
+    input.text,
+    `--${boundary}`,
+    "Content-Type: text/html; charset=utf-8",
+    "",
+    input.html,
+    `--${boundary}--`,
+  ].join("\r\n");
+  return { headers: [`Content-Type: multipart/alternative; boundary="${boundary}"`], content };
 }
 
 export async function parseDevInbound(req: Request): Promise<InboundEmail> {

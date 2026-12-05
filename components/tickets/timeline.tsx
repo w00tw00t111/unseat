@@ -2,7 +2,8 @@
 // assignments, AI steps, workflows that ran) as one quiet line each. Anything the
 // AI wrote or did carries the "AI" badge so it's never mistaken for a person.
 
-import { AlarmClock, Bot, CircleDot, Lock, Mail, Paperclip, ShieldAlert, Tag, Timer, UserRound } from "lucide-react";
+import { AlarmClock, Bot, CircleDot, Lock, Mail, ShieldAlert, Tag, Timer, UserRound } from "lucide-react";
+import { MessageAttachments } from "@/components/editor/message-attachments";
 import { WorkflowRunItem } from "@/components/workflows/workflow-run-item";
 import type { TimelineItem } from "@/lib/services/tickets";
 import { formatFieldValue, type FieldDefForSchema } from "@/lib/fields/schema";
@@ -267,17 +268,8 @@ function MessageCard({ message, flags, timeZone }: { message: MessageItem; flags
 
         <EmailBody text={message.bodyText} html={message.bodyHtml} />
 
-        {message.attachments.length > 0 && (
-          <ul className="mt-3 flex flex-wrap gap-2" aria-label="Attachments">
-            {message.attachments.map((file) => (
-              <li key={file.id} className="inline-flex h-8 items-center gap-1.5 rounded-md border bg-card px-2 text-[0.78rem]">
-                <Paperclip aria-hidden className="size-3.5 text-muted-foreground" />
-                {file.filename}
-                <span className="text-muted-foreground">{Math.max(1, Math.round(file.size / 1024))} KB</span>
-              </li>
-            ))}
-          </ul>
-        )}
+        {/* Every file, inline pictures too: the plain-text view doesn't show them. */}
+        <MessageAttachments attachments={message.attachments} />
       </article>
     </li>
   );

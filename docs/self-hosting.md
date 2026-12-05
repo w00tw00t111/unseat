@@ -252,6 +252,32 @@ database.
 Without file storage, email still becomes tickets with their text, but
 attachments and original emails are dropped and can't be recovered later.
 
+### Attachment limits
+
+Files agents attach to replies and notes are checked on the server:
+
+- Up to **10 MB per file**, **25 MB per message** and 20 files per message.
+- Files that can run code are refused: `exe`, `msi`, `bat`, `cmd`, `com`,
+  `scr`, `ps1`, `vbs`, `js`, `jar`, `dll`, `sys`, `lnk`, `hta`, `html` and
+  `htm` (checked by name and by type). The same kinds in received email are
+  kept, but only offered as a download, with a warning.
+- A file uploaded but never sent is deleted after 24 hours by the
+  [background sweep](#background-jobs).
+
+**Behind your own reverse proxy**, let request bodies of at least 11 MB
+through, or uploads near the 10 MB limit fail. nginx allows only 1 MB by
+default, so add this to the `server` (or `location`) block for Unseat:
+
+```
+client_max_body_size 11m;
+```
+
+Caddy and Traefik don't limit request size unless you've configured them to.
+Unseat itself accepts request bodies up to 11 MB (a 10 MB file plus the
+form around it); there's nothing to set in the app. On Vercel, files go
+straight from the browser to Vercel Blob, so no request size setting matters
+there (the 10 MB and 25 MB limits still apply).
+
 ## Backups
 
 Back up three things: the database, the files volume, and your `.env` (without

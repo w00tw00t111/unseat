@@ -21,6 +21,14 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
 
+  experimental: {
+    // The proxy runs on every request and Next buffers each request body up
+    // to this size; past it the body is silently cut short. Attachments are
+    // capped at 10 MB, so leave room for a 10 MB file plus form overhead.
+    // Bigger uploads are refused by the upload route itself.
+    proxyClientMaxBodySize: "11mb",
+  },
+
   turbopack: {
     rules: {
       "*.css": {

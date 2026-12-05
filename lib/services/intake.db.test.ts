@@ -278,6 +278,9 @@ describe("email intake", () => {
           from: "Kim Agent <kim@acme-robotics.example>",
           subject: `Re: ${notice.subject}`,
           text: "Start Outlook in safe mode and disable add-ins.\n\nOn Tue, Acme Support wrote:\n> The requester replied",
+          // The agent's HTML quotes our notification (summary, latest message): never forwarded.
+          html: "<p>Start Outlook in safe mode and disable add-ins.</p><blockquote>The requester replied. Summary: internal notes here</blockquote>",
+          attachments: [{ filename: "steps.pdf", contentType: "application/pdf", contentBase64: Buffer.from("%PDF-1.4").toString("base64") }],
           inReplyTo: notice.messageId,
           references: [notice.messageId],
         }),
@@ -288,6 +291,10 @@ describe("email intake", () => {
       expect(sent.to[0].address).toBe("lena@acme-robotics.example");
       expect(sent.from.address).toBe(SUPPORT);
       expect(sent.text).toBe("Start Outlook in safe mode and disable add-ins.");
+      expect(sent.html).toBeUndefined();
+      expect(sent.attachments?.map((a) => a.filename)).toEqual(["steps.pdf"]);
+      const [forwarded] = await db.select().from(messages).where(eq(messages.id, reply.messageId));
+      expect(forwarded.bodyHtmlSanitized).toBeNull();
       expect(sent.subject).toContain(`[#${t.ticketNumber}]`);
 
       const [ticket] = await db.select().from(tickets).where(eq(tickets.id, t.ticketId));

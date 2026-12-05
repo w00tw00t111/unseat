@@ -9,6 +9,7 @@
 import PostalMime, { type Address } from "postal-mime";
 import type { EmailAddress, InboundAttachment, InboundEmail } from "@/lib/adapters/email/types";
 import { normalizeAddress, normalizeMessageId, parseAuthenticationResults, parseMessageIdList } from "./headers";
+import { normalizeContentId } from "./sanitize";
 
 /** postal-mime groups addresses ("Team: a@x, b@y;"); flatten them into a list. */
 function toAddresses(list: Address[] | Address | undefined): EmailAddress[] {
@@ -49,6 +50,8 @@ export async function parseEml(raw: Buffer | string): Promise<InboundEmail> {
       contentType: attachment.mimeType || "application/octet-stream",
       size: content.length,
       content,
+      contentId: attachment.contentId ? normalizeContentId(attachment.contentId) : null,
+      disposition: attachment.disposition,
     };
   });
 

@@ -6,21 +6,21 @@
 // that's what agents read. The formatted email is one click away. Its HTML
 // was sanitized when it arrived (Rule 9) and is shown here in a sandboxed
 // iframe as a second layer: no scripts can run (no "allow-scripts"), a
-// Content-Security-Policy blocks every network request (so no tracking
-// pixels), and links open in a new tab.
+// Content-Security-Policy allows only pictures from the email itself and this
+// app (so no tracking pixels), and links open in a new tab. Pictures from the
+// web stay hidden until the agent clicks "Show images" on this message.
 
 import { ChevronDown } from "lucide-react";
 import { useCallback, useState } from "react";
+import { ShowImagesBar, useRemoteImages } from "@/components/editor/show-images";
 import { stripQuotedText } from "@/lib/email/quotes";
 import { cn } from "@/lib/utils";
 import { linkify } from "./linkify";
 
-const CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'";
-
-function srcDoc(html: string): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}"><base target="_blank"><style>
+function srcDoc(html: string, csp: string): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>
     body{margin:0;padding:16px;font:14px/1.55 system-ui,sans-serif;color:#0b0c0e;background:#fff;word-wrap:break-word}
-    img{max-width:100%;height:auto} table{max-width:100%} blockquote{margin:0 0 0 .5em;padding-left:.75em;border-left:2px solid #d6dae1;color:#5d6470}
+    img{max-width:100%;height:auto} img[data-remote-src]:not([src]){display:none} table{max-width:100%} blockquote{margin:0 0 0 .5em;padding-left:.75em;border-left:2px solid #d6dae1;color:#5d6470}
   </style></head><body>${html}</body></html>`;
 }
 
@@ -55,6 +55,8 @@ export function EmailBody({ text, html }: { text: string; html: string | null })
   const [showQuote, setShowQuote] = useState(false);
   const [showHtml, setShowHtml] = useState(false);
   const [height, setHeight] = useState(240);
+  // Remote images are off until "Show images"; the CSP follows the same switch.
+  const remote = useRemoteImages(html ?? "");
 
   // "allow-same-origin" (without "allow-scripts") lets us measure the
   // content to size the frame; the email itself still can't run code.
@@ -71,14 +73,19 @@ export function EmailBody({ text, html }: { text: string; html: string | null })
   return (
     <div>
       {showHtml && html ? (
-        <iframe
-          ref={measure}
-          title="Formatted email"
-          sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-          srcDoc={srcDoc(html)}
-          style={{ height }}
-          className="w-full rounded-lg border bg-white"
-        />
+        <div className="grid gap-2">
+          <ShowImagesBar count={remote.blockedCount} onShow={remote.show} />
+          <iframe
+            ref={measure}
+            title="Formatted email"
+            // allow-same-origin: we can measure the frame, and pictures from
+            // this app load with the agent's sign-in. Still no scripts.
+            sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+            srcDoc={srcDoc(remote.html, remote.csp)}
+            style={{ height }}
+            className="w-full rounded-lg border bg-white"
+          />
+        </div>
       ) : (
         <div className="text-[0.9rem] leading-relaxed whitespace-pre-wrap break-words">
           <LinkedText text={showQuote ? text.trim() : visible} />

@@ -1,9 +1,11 @@
 // POST /api/internal/sweep: scheduled background work (Rule 5).
 //
-// Retries pending jobs, writes SLA warnings and breaches, and sends
-// escalations. It must be idempotent: calling it twice in a row is safe.
+// Retries pending jobs, writes SLA warnings and breaches, sends
+// escalations, and removes uploads never sent. It must be idempotent: calling it twice in a row is safe.
 
+import { systemActor } from "@/lib/auth/actor";
 import { checkCronAuth } from "@/lib/internal/cron-auth";
+import { cleanupUnsentUploads } from "@/lib/services/attachments";
 import { runDueJobs } from "@/lib/services/jobs";
 import { sweepSla } from "@/lib/services/sla";
 
@@ -33,9 +35,11 @@ async function handle(request: Request) {
   // emails they queue are sent right away. Then retry whatever is still pending.
   const sla = await attempt("sla", () => sweepSla());
   const jobs = await attempt("jobs", () => runDueJobs());
-  const ok = !("error" in sla) && !("error" in jobs);
+  // Files uploaded for a reply that was never sent, after a day.
+  const attachments = await attempt("attachments", () => cleanupUnsentUploads(systemActor()));
+  const ok = !("error" in sla) && !("error" in jobs) && !("error" in attachments);
   return Response.json(
-    { ok, ran: ["sla", "jobs"], sla, jobs },
+    { ok, ran: ["sla", "jobs", "attachments"], sla, jobs, attachments },
     { status: ok ? 200 : 500, headers: { "Cache-Control": "no-store" } },
   );
 }

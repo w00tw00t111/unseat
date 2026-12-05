@@ -10,11 +10,12 @@
 //      it (Rule 5). Resend's idempotency key stops a retry from sending twice.
 
 import "server-only";
-import { and, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
+import { getBlobStore } from "@/lib/adapters/blob";
 import { getEmailAdapter } from "@/lib/adapters/email";
-import type { EmailAddress, OutboundEmail } from "@/lib/adapters/email/types";
+import type { EmailAddress, OutboundAttachment, OutboundEmail } from "@/lib/adapters/email/types";
 import { getDb, type Db } from "@/lib/db/client";
-import { jobs, mailboxes, messages, tickets, users } from "@/lib/db/schema";
+import { attachments, jobs, mailboxes, messages, tickets, users } from "@/lib/db/schema";
 import { autoSubmittedFor } from "@/lib/email/auto-reply";
 import { domainOf, normalizeAddress, stripPlusTag } from "@/lib/email/headers";
 import { withSubjectToken } from "@/lib/email/threading";
@@ -157,6 +158,8 @@ export async function deliverOutboundMessage(messageId: string, db: Db = getDb()
   const thread = await replyRecipients(db, message.ticketId, requester, sender);
   const subject = row.subject.toLowerCase().startsWith("re:") ? row.subject : `Re: ${row.subject}`;
 
+  const files = await db.select().from(attachments).where(eq(attachments.messageId, message.id)).orderBy(asc(attachments.createdAt), asc(attachments.id));
+
   const email: OutboundEmail = {
     from: { address: sender.address, name: sender.name },
     to: [requester],
@@ -164,10 +167,43 @@ export async function deliverOutboundMessage(messageId: string, db: Db = getDb()
     replyTo: { address: sender.address, name: sender.name },
     subject: withSubjectToken(subject, row.ticketNumber),
     text: message.bodyText,
+    ...(message.bodyHtmlSanitized ? { html: emailHtml(message.bodyHtmlSanitized, files) } : {}),
     messageId: message.emailMessageId,
     inReplyTo: thread.inReplyTo,
     references: thread.references,
     autoSubmitted: autoSubmittedFor(message.authorType),
+    ...(files.length ? { attachments: await loadFileContents(files) } : {}),
   };
   await getEmailAdapter().send(email);
+}
+
+type AttachmentRow = typeof attachments.$inferSelect;
+
+/**
+ * The stored HTML of a reply, ready for email: pictures point at the inline
+ * parts sent with it (cid:...) instead of the app's URL, which needs a
+ * sign-in. A picture with no inline part can't be shown, so it's left out.
+ */
+export function emailHtml(html: string, files: Pick<AttachmentRow, "id" | "inline" | "contentId">[]): string {
+  const cids = new Map(files.flatMap((f) => (f.inline && f.contentId ? [[f.id, f.contentId] as const] : [])));
+  return html.replace(/<img\b[^>]*>/gi, (tag) => {
+    const match = /src="\/api\/attachments\/([0-9a-f-]{36})"/i.exec(tag);
+    if (!match) return tag;
+    const cid = cids.get(match[1].toLowerCase());
+    return cid ? tag.replace(match[0], `src="cid:${cid}"`) : "";
+  });
+}
+
+/** Read each file's bytes from blob storage. A missing file throws, so the send job retries. */
+async function loadFileContents(files: AttachmentRow[]): Promise<OutboundAttachment[]> {
+  const store = getBlobStore();
+  if (!store) throw new Error("Can't send attachments: no file storage is configured");
+  return Promise.all(
+    files.map(async (file) => ({
+      filename: file.filename,
+      contentType: file.contentType,
+      content: Buffer.from(await new Response(await store.get(file.blobKey)).arrayBuffer()),
+      ...(file.inline && file.contentId ? { contentId: file.contentId } : {}),
+    })),
+  );
 }

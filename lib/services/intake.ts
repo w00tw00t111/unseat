@@ -35,7 +35,7 @@ import { detectAutoReply, NO_REPLY_SENDERS } from "@/lib/email/auto-reply";
 import { normalizeAddress, normalizeMessageId } from "@/lib/email/headers";
 import { replyMessageId, tokensFromAddresses } from "@/lib/email/message-id";
 import { stripQuotedText } from "@/lib/email/quotes";
-import { htmlToText, sanitizeEmailHtml } from "@/lib/email/sanitize";
+import { htmlToText, referencedContentIds, sanitizeEmailHtml } from "@/lib/email/sanitize";
 import { decideThread } from "@/lib/email/threading";
 import { writeTicketEvent } from "@/lib/events/write-ticket-event";
 import { runWorkflowJob, runWorkflows, WORKFLOW_RUN_JOB } from "@/lib/workflows/engine";
@@ -68,7 +68,14 @@ export const ReceiveEmailInput = z.object({
     dmarc: z.enum(["pass", "fail", "none"]).optional(),
   }),
   attachments: z.array(
-    z.object({ filename: z.string(), contentType: z.string(), size: z.number(), content: z.instanceof(Buffer) }),
+    z.object({
+      filename: z.string(),
+      contentType: z.string(),
+      size: z.number(),
+      content: z.instanceof(Buffer),
+      contentId: z.string().nullable().default(null),
+      disposition: z.enum(["inline", "attachment"]).nullable().default(null),
+    }),
   ),
   raw: z.instanceof(Buffer).nullable(),
 });
@@ -213,9 +220,11 @@ async function allowAutoAck(tx: Tx, address: string): Promise<boolean> {
 // Blob storage (outside the transaction: uploads can be slow)
 // ---------------------------------------------------------------------------
 
+type StoredFile = { id: string; filename: string; contentType: string; size: number; blobKey: string; contentId: string | null };
+
 type StoredFiles = {
   rawBlobKey: string | null;
-  attachments: { filename: string; contentType: string; size: number; blobKey: string }[];
+  attachments: StoredFile[];
   skipped: number;
 };
 
@@ -240,7 +249,15 @@ async function storeFiles(email: InboundEmail, messageDbId: string): Promise<Sto
     for (const [index, file] of email.attachments.entries()) {
       const blobKey = `${prefix}/${index + 1}-${safeName(file.filename)}`;
       await store.put(blobKey, file.content, file.contentType);
-      result.attachments.push({ filename: file.filename, contentType: file.contentType, size: file.size, blobKey });
+      // The id is chosen now so the HTML can point at the file before the row exists.
+      result.attachments.push({
+        id: randomUUID(),
+        filename: file.filename,
+        contentType: file.contentType,
+        size: file.size,
+        blobKey,
+        contentId: file.contentId,
+      });
     }
   } catch (err) {
     // A storage outage must not lose the email itself. Store what we have.
@@ -332,7 +349,11 @@ export async function receiveEmail(actor: Actor, input: InboundEmail): Promise<I
   const messageDbId = randomUUID();
   const files = await storeFiles(email, messageDbId);
   const bodyText = email.text.trim() ? email.text : email.html ? htmlToText(email.html) : "";
-  const bodyHtml = sanitizeEmailHtml(email.html);
+  // Pictures carried inside the email (cid:) point at their stored file. A
+  // file the HTML shows is "inline"; any other file is an ordinary attachment.
+  const cidMap = new Map(files.attachments.flatMap((f) => (f.contentId ? [[f.contentId, f.id] as const] : [])));
+  const shownIds = referencedContentIds(email.html);
+  const bodyHtml = sanitizeEmailHtml(email.html, { cidMap });
 
   try {
     return await db.transaction(async (tx) => {
@@ -375,7 +396,11 @@ export async function receiveEmail(actor: Actor, input: InboundEmail): Promise<I
         inReplyTo: email.inReplyTo,
         rawBlobKey: files.rawBlobKey,
       };
-      const fileMeta = files.skipped ? { attachmentsSkipped: files.skipped } : {};
+      // Rule 6: the timeline entry lists the files that came with the message.
+      const fileMeta = {
+        ...(files.attachments.length ? { attachments: files.attachments.map((f) => ({ id: f.id, filename: f.filename })) } : {}),
+        ...(files.skipped ? { attachmentsSkipped: files.skipped } : {}),
+      };
       let agentReply: "verified" | "unverified" | null = null;
 
       if (agentCheck?.verified) {
@@ -384,6 +409,10 @@ export async function receiveEmail(actor: Actor, input: InboundEmail): Promise<I
         agentReply = "verified";
         await tx.insert(messages).values({
           ...common,
+          // Text only: the agent's HTML quotes our notification email
+          // (summary, latest message), which must never reach the requester.
+          // Their files are kept as ordinary attachments.
+          bodyHtmlSanitized: null,
           direction: "out",
           visibility: "public",
           authorType: "agent",
@@ -479,7 +508,16 @@ export async function receiveEmail(actor: Actor, input: InboundEmail): Promise<I
       }
 
       if (files.attachments.length > 0) {
-        await tx.insert(attachments).values(files.attachments.map((file) => ({ ...file, messageId: messageDbId })));
+        // Inline only where the HTML still shows it; a verified agent reply keeps no HTML.
+        const keepsHtml = agentCheck?.verified !== true;
+        await tx.insert(attachments).values(
+          files.attachments.map((file) => ({
+            ...file,
+            messageId: messageDbId,
+            ticketId,
+            inline: keepsHtml && file.contentId !== null && shownIds.has(file.contentId),
+          })),
+        );
       }
 
       // Workflows and AI run for what the requester wrote, not for agent mail.

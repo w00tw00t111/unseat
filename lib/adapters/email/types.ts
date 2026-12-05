@@ -7,6 +7,15 @@
 
 export type EmailAddress = { address: string; name?: string };
 
+/** A file sent with an email. With contentId it is inline: the HTML shows it as <img src="cid:...">. */
+export type OutboundAttachment = {
+  filename: string;
+  contentType: string;
+  content: Buffer;
+  /** Without angle brackets, e.g. "3f2b...@unseat". */
+  contentId?: string;
+};
+
 export type OutboundEmail = {
   from: EmailAddress;
   to: EmailAddress[];
@@ -25,6 +34,7 @@ export type OutboundEmail = {
    * so other systems' autoresponders don't answer it. Agent replies have none.
    */
   autoSubmitted?: "auto-replied" | "auto-generated";
+  attachments?: OutboundAttachment[];
 };
 
 export type InboundAttachment = {
@@ -33,6 +43,10 @@ export type InboundAttachment = {
   size: number;
   /** Raw bytes, fetched from the provider if the webhook only had metadata. */
   content: Buffer;
+  /** The Content-ID the HTML uses to show it (cid:...), normalized: no brackets, lower case. */
+  contentId: string | null;
+  /** How the sender's mail program labelled it. Inline parts are usually pictures in the HTML. */
+  disposition: "inline" | "attachment" | null;
 };
 
 export type InboundEmail = {

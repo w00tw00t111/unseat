@@ -13,6 +13,8 @@ export const ACTIONS = [
   "ticket.update", // status, priority, assignee, built-in and custom fields
   "ticket.reply", // public reply to the requester
   "ticket.note", // internal note or AI draft
+  "attachment.read", // open a file on a ticket (staff only, never requesters)
+  "attachment.upload", // upload a file to send with a reply or note
   "kb.read",
   "kb.write",
   "fields.read",
@@ -49,6 +51,8 @@ const AGENT_ACTIONS: ReadonlySet<Action> = new Set<Action>([
   "ticket.update",
   "ticket.reply",
   "ticket.note",
+  "attachment.read",
+  "attachment.upload",
   "kb.read",
   "kb.write",
   "fields.read",
@@ -75,8 +79,8 @@ const WORKFLOW_ACTIONS = AI_ACTIONS;
 // What each API key / MCP scope unlocks (v1.5). Admin actions are never
 // reachable through scopes; they need a signed-in admin.
 const SCOPE_ACTIONS: Record<Scope, readonly Action[]> = {
-  "tickets:read": ["ticket.read", "fields.read"],
-  "tickets:write": ["ticket.create", "ticket.update", "ticket.reply", "ticket.note"],
+  "tickets:read": ["ticket.read", "fields.read", "attachment.read"],
+  "tickets:write": ["ticket.create", "ticket.update", "ticket.reply", "ticket.note", "attachment.upload"],
   "kb:read": ["kb.read"],
   "reports:read": ["reports.read"],
 };

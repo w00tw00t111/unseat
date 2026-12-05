@@ -33,7 +33,7 @@ test("the background sweep runs SLA checks and pending jobs, and is safe to repe
     const response = await request.post("/api/internal/sweep", { headers });
     expect(response.status(), `sweep ${attempt}`).toBe(200);
     const body = await response.json();
-    expect(body).toMatchObject({ ok: true, ran: ["sla", "jobs"] });
+    expect(body).toMatchObject({ ok: true, ran: ["sla", "jobs", "attachments"] });
     expect(body.sla).toMatchObject({ checked: expect.any(Number), breached: expect.any(Number) });
   }
 });

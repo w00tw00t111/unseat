@@ -121,20 +121,37 @@ export const messages = pgTable(
   (t) => [index("messages_ticket_id_idx").on(t.ticketId, t.createdAt)],
 );
 
+// Files on a message: email attachments, and images shown inside the message
+// body ("inline", referenced by cid: in email HTML). An agent's upload exists
+// before its reply is sent, so message_id stays empty until then; the sweep
+// removes uploads that were never sent.
 export const attachments = pgTable(
   "attachments",
   {
     id: id(),
-    messageId: uuid("message_id")
-      .notNull()
-      .references(() => messages.id, { onDelete: "cascade" }),
+    messageId: uuid("message_id").references(() => messages.id, { onDelete: "cascade" }),
+    ticketId: uuid("ticket_id").references(() => tickets.id, { onDelete: "cascade" }),
+    // Who uploaded it; null for files that arrived by email.
+    uploadedBy: uuid("uploaded_by").references(() => users.id),
     filename: text("filename").notNull(),
     contentType: text("content_type").notNull(),
     size: integer("size").notNull(),
     blobKey: text("blob_key").notNull(),
+    // The Content-ID an email uses to place this image in its HTML (cid:...).
+    contentId: text("content_id"),
+    inline: boolean("inline").notNull().default(false),
+    // When the file was confirmed in storage. A direct browser upload creates
+    // its row first and sets this only once the file has arrived; until then
+    // the row can't be attached to a reply.
+    uploadedAt: timestamp("uploaded_at", { withTimezone: true }).defaultNow(),
     ...timestamps(),
   },
-  (t) => [index("attachments_message_id_idx").on(t.messageId)],
+  (t) => [
+    index("attachments_message_id_idx").on(t.messageId),
+    index("attachments_ticket_id_idx").on(t.ticketId),
+    // Finds uploads that were never sent, for clean-up.
+    index("attachments_unsent_idx").on(t.createdAt).where(sql`${t.messageId} is null`),
+  ],
 );
 
 // Append-only. Never update or delete rows; write a new event instead.

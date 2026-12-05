@@ -68,7 +68,10 @@ export async function improveReplyAction(number: number, draft: string): Promise
 
 export type SendInput = {
   mode: "reply" | "note";
-  bodyText: string;
+  /** The rich editor's HTML; cleaned on the server, which also derives the text version. */
+  bodyHtml: string;
+  /** Uploaded files shown as chips. Pictures in the HTML are found by the server. */
+  attachmentIds: string[];
   /** Applied after the reply, as its own change: "" leaves the status as it is. */
   status: "" | "pending" | "resolved";
 };
@@ -77,8 +80,9 @@ export type SendInput = {
 export async function sendAction(number: number, input: SendInput): Promise<ActionResult> {
   const { actor } = await requireStaff();
   try {
-    if (input.mode === "reply") await tickets.reply(actor, { number, bodyText: input.bodyText });
-    else await tickets.addNote(actor, { number, bodyText: input.bodyText });
+    const body = { number, bodyHtml: input.bodyHtml, attachmentIds: input.attachmentIds };
+    if (input.mode === "reply") await tickets.reply(actor, body);
+    else await tickets.addNote(actor, body);
   } catch (err) {
     return failure(err);
   }

@@ -14,6 +14,7 @@
 import { Resend } from "resend";
 import { normalizeAddress, normalizeMessageId, parseAddressList, parseMessageIdList } from "@/lib/email/headers";
 import { parseEml } from "@/lib/email/parse-eml";
+import { normalizeContentId } from "@/lib/email/sanitize";
 import { EmailNotConfigured, IgnoredWebhookEvent, InvalidWebhook } from "./errors";
 import { formatAddress, outboundHeaders } from "./format";
 import type { EmailAdapter, InboundAttachment, InboundEmail } from "./types";
@@ -65,6 +66,10 @@ export function createResendEmailAdapter(apiKey = process.env.RESEND_API_KEY): E
         text: msg.text,
         html: msg.html,
         headers: outboundHeaders(msg),
+        // contentId makes a file inline (shown by <img src="cid:...">); the rest are ordinary attachments.
+        attachments: msg.attachments?.length
+          ? msg.attachments.map((a) => ({ filename: a.filename, content: a.content, contentType: a.contentType, contentId: a.contentId }))
+          : undefined,
       },
       // Our Message-ID is unique per email, so a retried send isn't delivered twice.
       { idempotencyKey: msg.messageId });
@@ -124,6 +129,8 @@ async function fetchReceivedEmail(resend: Resend, emailId: string): Promise<Inbo
       contentType: item.content_type,
       size: content.length,
       content,
+      contentId: item.content_id ? normalizeContentId(item.content_id) : null,
+      disposition: item.content_disposition === "inline" || item.content_disposition === "attachment" ? item.content_disposition : null,
     });
   }
   const from = parseAddressList(email.from)[0] ?? { address: normalizeAddress(email.from) };

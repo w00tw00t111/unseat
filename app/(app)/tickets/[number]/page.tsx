@@ -20,6 +20,7 @@ import { requireStaff } from "@/lib/auth/session";
 import { NotFound } from "@/lib/errors";
 import { formatFieldValue } from "@/lib/fields/schema";
 import * as ai from "@/lib/services/ai";
+import * as attachments from "@/lib/services/attachments";
 import * as tickets from "@/lib/services/tickets";
 import { getSetting } from "@/lib/settings";
 
@@ -119,6 +120,7 @@ export default async function TicketPage({ params }: PageProps<"/tickets/[number
               requesterName={ticket.requester.name}
               draft={ticket.draft}
               aiConnected={aiStatus.connected}
+              uploadMode={attachments.uploadMode()}
             />
           </div>
           <div className="mt-3 hidden sm:block">

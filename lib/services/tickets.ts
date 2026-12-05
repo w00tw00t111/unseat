@@ -38,6 +38,8 @@ import { runTicketJobs } from "./intake";
 import { getSupportSender, queueEmailSend, type DbOrTx, type Tx } from "./messages";
 import { queueAgentNotification } from "./notifications";
 import { syncSla } from "./sla-engine";
+import { isBlockedFile, isDisplayableImage, MAX_FILES_PER_MESSAGE, outgoingFileIssues } from "@/lib/attachments/rules";
+import { attachmentUrl, htmlToText, sanitizeAgentHtml } from "@/lib/email/sanitize";
 import { WORKFLOW_RUN_JOB } from "@/lib/workflows/engine";
 import { slaState, type SlaStateDto } from "@/lib/sla/state";
 import { PageInput, parseInput, type Page } from "./shared";
@@ -91,7 +93,12 @@ export type MessageDto = {
   cc: { address: string; name?: string }[];
   bodyText: string;
   bodyHtml: string | null;
-  attachments: { id: string; filename: string; contentType: string; size: number }[];
+  /**
+   * Files on the message. `url` serves the file. `inline` files are pictures
+   * the HTML shows (not listed again as chips). `blocked` files could run
+   * code: shown with a warning, offered only as a download.
+   */
+  attachments: { id: string; filename: string; contentType: string; size: number; url: string; inline: boolean; blocked: boolean }[];
   createdAt: string;
 };
 
@@ -171,9 +178,22 @@ export const UpdateTicketInput = z.object({
   custom: z.record(z.string(), z.unknown()).optional(),
 });
 
+/**
+ * What a reply or note says. Send `bodyHtml` from the rich editor (cleaned on
+ * the server, and the text version is derived from it) or plain `bodyText`.
+ * `attachmentIds` are files uploaded to this ticket by the same person and
+ * not yet sent; images the HTML shows are attached inline automatically.
+ * At least one of text or files is required.
+ */
+const MessageBody = {
+  bodyText: z.string().trim().max(50_000).optional(),
+  bodyHtml: z.string().max(500_000).optional(),
+  attachmentIds: z.array(z.string().uuid()).max(MAX_FILES_PER_MESSAGE).optional(),
+};
+
 export const ReplyInput = z.object({
   number: z.number().int().positive(),
-  bodyText: z.string().trim().min(1).max(50_000),
+  ...MessageBody,
   /** AI replies only: published KB articles the answer is grounded in. */
   citedArticleIds: z.array(z.string().uuid()).optional(),
   /** AI replies only: how sure the model is, 0 to 1. */
@@ -182,7 +202,7 @@ export const ReplyInput = z.object({
 
 export const AddNoteInput = z.object({
   number: z.number().int().positive(),
-  bodyText: z.string().trim().min(1).max(50_000),
+  ...MessageBody,
 });
 
 // ---------------------------------------------------------------------------
@@ -495,9 +515,17 @@ async function loadMessages(db: DbOrTx, ticketId: string): Promise<MessageDto[]>
     .orderBy(asc(messages.createdAt), asc(messages.id));
   const files = rows.length
     ? await db
-        .select({ id: attachments.id, messageId: attachments.messageId, filename: attachments.filename, contentType: attachments.contentType, size: attachments.size })
+        .select({
+          id: attachments.id,
+          messageId: attachments.messageId,
+          filename: attachments.filename,
+          contentType: attachments.contentType,
+          size: attachments.size,
+          inline: attachments.inline,
+        })
         .from(attachments)
         .where(inArray(attachments.messageId, rows.map((r) => r.message.id)))
+        .orderBy(asc(attachments.createdAt), asc(attachments.id))
     : [];
   return rows.map(({ message: m, authorName }) => ({
     id: m.id,
@@ -510,7 +538,17 @@ async function loadMessages(db: DbOrTx, ticketId: string): Promise<MessageDto[]>
     cc: m.cc,
     bodyText: m.bodyText,
     bodyHtml: m.bodyHtmlSanitized,
-    attachments: files.filter((f) => f.messageId === m.id).map(({ messageId: _skip, ...f }) => (void _skip, f)),
+    attachments: files
+      .filter((f) => f.messageId === m.id)
+      .map((f) => ({
+        id: f.id,
+        filename: f.filename,
+        contentType: f.contentType,
+        size: f.size,
+        url: attachmentUrl(f.id),
+        inline: f.inline,
+        blocked: isBlockedFile(f),
+      })),
     createdAt: m.createdAt.toISOString(),
   }));
 }
@@ -828,6 +866,75 @@ function workflowChanges(
 }
 
 /**
+ * The text and cleaned HTML of a reply or note. Rich HTML is sanitized
+ * (Rule 9) and its text version derived from it; plain text is kept as is.
+ */
+function messageBody(data: { bodyText?: string; bodyHtml?: string; attachmentIds?: string[] }): {
+  text: string;
+  html: string | null;
+  imageIds: string[];
+} {
+  let text = data.bodyText ?? "";
+  let html: string | null = null;
+  let imageIds: string[] = [];
+  if (data.bodyHtml !== undefined) {
+    const clean = sanitizeAgentHtml(data.bodyHtml);
+    html = clean.html;
+    imageIds = clean.imageIds;
+    text = html ? htmlToText(html) : "";
+    // Only formatting and no words: keep it as text only.
+    if (!text && imageIds.length === 0) html = null;
+  }
+  if (!text.trim() && imageIds.length === 0 && !data.attachmentIds?.length) {
+    throw new ValidationFailed({ bodyText: "Write a message or attach a file." });
+  }
+  if (text.length > 50_000) throw new ValidationFailed({ bodyText: "This message is too long (50,000 characters at most)." });
+  return { text, html, imageIds };
+}
+
+/**
+ * Attach uploaded files to a new message, inside its transaction. Each file
+ * must be on this ticket, uploaded (finished) by this person, and not sent
+ * yet; the set must fit the limits. Images the HTML shows become inline
+ * (sent as cid: pictures); the rest are ordinary attachments. Returns what
+ * was attached, for the timeline entry.
+ */
+async function claimFiles(
+  tx: Tx,
+  actor: Actor,
+  input: { ticketId: string; messageId: string; attachmentIds?: string[]; imageIds: string[] },
+): Promise<{ id: string; filename: string }[]> {
+  const ids = [...new Set([...input.imageIds, ...(input.attachmentIds ?? []).map((id) => id.toLowerCase())])];
+  if (ids.length === 0) return [];
+  const refused = new ValidationFailed({
+    attachmentIds: "Some files can't be attached: they're on another ticket, were uploaded by someone else, haven't finished uploading or were already sent.",
+  });
+  if (actor.type !== "user") throw refused;
+  const rows = await tx.select().from(attachments).where(inArray(attachments.id, ids)).for("update");
+  const usable = rows.filter(
+    (r) => r.ticketId === input.ticketId && r.uploadedBy === actor.id && r.messageId === null && r.uploadedAt !== null,
+  );
+  if (usable.length !== ids.length) throw refused;
+  const issues = outgoingFileIssues(usable);
+  if (issues.length > 0) throw new ValidationFailed({ attachmentIds: issues.join(" ") });
+
+  const inlineIds = usable.filter((r) => input.imageIds.includes(r.id) && isDisplayableImage(r)).map((r) => r.id);
+  const otherIds = usable.filter((r) => !inlineIds.includes(r.id)).map((r) => r.id);
+  // Content-ID is derived from the file id, so the same file always gets the same one.
+  if (inlineIds.length) {
+    await tx
+      .update(attachments)
+      .set({ messageId: input.messageId, inline: true, contentId: sql`${attachments.id}::text || '@unseat'` })
+      .where(inArray(attachments.id, inlineIds));
+  }
+  if (otherIds.length) {
+    await tx.update(attachments).set({ messageId: input.messageId, inline: false, contentId: null }).where(inArray(attachments.id, otherIds));
+  }
+  const byId = new Map(usable.map((r) => [r.id, r]));
+  return ids.map((id) => ({ id, filename: byId.get(id)!.filename }));
+}
+
+/**
  * Public reply to the requester, sent by email from the support address.
  *
  * Pass `db` to run inside a caller's transaction (the workflow engine does,
@@ -843,6 +950,7 @@ export async function reply(actor: Actor, input: z.input<typeof ReplyInput>, db:
   if (actor.type === "ai") {
     await assertAiReplyAllowed({ citedArticleIds: data.citedArticleIds, confidence: data.confidence });
   }
+  const body = messageBody(data);
   return db.transaction(async (tx) => {
     const current = await loadTicket(tx, actor, data.number);
     assertCan(actor, "ticket.reply", { requesterId: current.requesterId });
@@ -858,10 +966,12 @@ export async function reply(actor: Actor, input: z.input<typeof ReplyInput>, db:
         authorId: actor.type === "user" ? actor.id : null,
         fromAddress: support.address,
         to: [{ address: current.requesterEmail, name: current.requesterName }],
-        bodyText: data.bodyText,
+        bodyText: body.text,
+        bodyHtmlSanitized: body.html,
         emailMessageId: replyMessageId(current.number, support.domain),
       })
       .returning({ id: messages.id });
+    const files = await claimFiles(tx, actor, { ticketId: current.id, messageId: message.id, attachmentIds: data.attachmentIds, imageIds: body.imageIds });
     await queueEmailSend(tx, { messageId: message.id, ticketId: current.id });
     await tx
       .update(tickets)
@@ -876,6 +986,7 @@ export async function reply(actor: Actor, input: z.input<typeof ReplyInput>, db:
         direction: "out",
         visibility: "public",
         authorType: authorTypeFor(actor),
+        ...(files.length ? { attachments: files } : {}),
         ...(data.citedArticleIds ? { citedArticleIds: data.citedArticleIds } : {}),
         ...(data.confidence !== undefined ? { confidence: data.confidence } : {}),
       },
@@ -902,6 +1013,7 @@ export async function reply(actor: Actor, input: z.input<typeof ReplyInput>, db:
 export async function addNote(actor: Actor, input: z.input<typeof AddNoteInput>, db: DbOrTx = getDb()): Promise<{ messageId: string }> {
   const data = parseInput(AddNoteInput, input);
   assertCan(actor, "ticket.note");
+  const body = messageBody(data);
   return db.transaction(async (tx) => {
     const current = await loadTicket(tx, actor, data.number);
     const [message] = await tx
@@ -913,13 +1025,23 @@ export async function addNote(actor: Actor, input: z.input<typeof AddNoteInput>,
         visibility: "internal",
         authorType: authorTypeFor(actor),
         authorId: actor.type === "user" ? actor.id : null,
-        bodyText: data.bodyText,
+        bodyText: body.text,
+        bodyHtmlSanitized: body.html,
       })
       .returning({ id: messages.id });
+    // Notes keep their files inside the app; they're never emailed.
+    const files = await claimFiles(tx, actor, { ticketId: current.id, messageId: message.id, attachmentIds: data.attachmentIds, imageIds: body.imageIds });
     await writeTicketEvent(tx, actor, {
       ticketId: current.id,
       type: "message_added",
-      meta: { via: actor.type, messageId: message.id, direction: "out", visibility: "internal", authorType: authorTypeFor(actor) },
+      meta: {
+        via: actor.type,
+        messageId: message.id,
+        direction: "out",
+        visibility: "internal",
+        authorType: authorTypeFor(actor),
+        ...(files.length ? { attachments: files } : {}),
+      },
     });
     return { messageId: message.id };
   });

@@ -71,7 +71,7 @@ test("a broken-laptop email is triaged, fills the AI field, and leaves a draft f
   // Nothing went to the customer; the draft waits in the reply box.
   await expect(page.getByRole("article", { name: "Message from AI" })).toHaveCount(0);
   const replyBox = page.getByRole("region", { name: "Write a reply" }).getByRole("textbox").first();
-  await expect(replyBox).toHaveValue(/member of the IT team will follow up/);
+  await expect(replyBox).toContainText("member of the IT team will follow up");
 });
 
 // ---------------------------------------------------------------------------

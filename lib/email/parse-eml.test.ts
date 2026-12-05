@@ -40,6 +40,28 @@ describe("parseEml", () => {
     expect(email.messageId).toMatch(/^<dev-.+@localhost>$/);
   });
 
+  it("reads inline images (Content-ID) and ordinary attachments", async () => {
+    const png = Buffer.from("89504e470d0a1a0a", "hex");
+    const email = await parseEml(
+      buildEml({
+        from: "ann@acme-robotics.example",
+        subject: "Screenshot",
+        text: "See the picture.",
+        html: '<p>See:</p><img src="cid:Shot1@Acme.example">',
+        attachments: [
+          { filename: "shot.png", contentType: "image/png", contentBase64: png.toString("base64"), contentId: "Shot1@Acme.example" },
+          { filename: "log.pdf", contentType: "application/pdf", contentBase64: Buffer.from("%PDF-1.4").toString("base64") },
+        ],
+      }),
+    );
+    expect(email.html).toContain("cid:Shot1@Acme.example");
+    expect(email.attachments.map((a) => [a.filename, a.contentId, a.disposition])).toEqual([
+      ["shot.png", "shot1@acme.example", "inline"],
+      ["log.pdf", null, "attachment"],
+    ]);
+    expect(email.attachments[0].content.equals(png)).toBe(true);
+  });
+
   it("refuses header injection through JSON values", async () => {
     const email = await parseEml(buildEml({ from: "ann@acme-robotics.example", subject: "Hi\r\nBcc: x@evil.example", text: "" }));
     expect(email.headers.bcc).toBeUndefined();
