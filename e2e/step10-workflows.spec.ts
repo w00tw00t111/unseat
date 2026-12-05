@@ -114,14 +114,20 @@ test("the rule can be turned off, moved and deleted", async ({ page }) => {
   const rules = page.getByRole("list", { name: "Rules, in the order they run" }).getByRole("listitem");
   await expect(rules.filter({ hasText: RULE })).toContainText(/matched 1 time/);
 
+  // Toggles and moves show at once and save in the background; the status
+  // line announces each save, so wait for it before reloading.
+  const saved = (text: string) => expect(page.getByRole("status").filter({ hasText: text })).toBeAttached();
+
   await page.getByRole("switch", { name: `"${RULE}" is on` }).click();
   await expect(page.getByRole("switch", { name: `"${RULE}" is on` })).not.toBeChecked();
+  await saved(`Turned off "${RULE}"`);
 
   // It was created last; move it up one.
   const position = async () => (await rules.allInnerTexts()).findIndex((text) => text.includes(RULE));
   const before = await position();
   await page.getByRole("button", { name: `Move "${RULE}" up` }).click();
   await expect.poll(position).toBe(before - 1);
+  await saved(`Moved "${RULE}"`);
   await page.reload();
   await expect.poll(position).toBe(before - 1);
   await expect(page.getByRole("switch", { name: `"${RULE}" is on` })).not.toBeChecked();

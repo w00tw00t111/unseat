@@ -1,5 +1,6 @@
 # Run Unseat locally or on a small server: `docker compose up`, then open
-# http://localhost:3000 and finish /setup.
+# http://localhost:3000 and finish /setup. Optional settings go in a .env
+# file next to this one; docs/self-hosting.md lists them all.
 #
 # Inbound email needs a public URL for the Resend webhook (use Cloudflare
 # Tunnel or ngrok at home). Without one, use /api/dev/inbound for demos.
@@ -26,7 +27,7 @@ services:
     environment:
       DATABASE_URL: postgres://unseat:unseat@db:5432/unseat
       BLOB_DRIVER: local
-      APP_URL: http://localhost:3000
+      APP_URL: ${APP_URL:-http://localhost:3000}
       # Optional. Copy values from .env.example as you need them:
       APP_SECRET: ${APP_SECRET:-}
       CRON_SECRET: ${CRON_SECRET:-}
@@ -34,11 +35,35 @@ services:
       RESEND_WEBHOOK_SECRET: ${RESEND_WEBHOOK_SECRET:-}
       SETUP_TOKEN: ${SETUP_TOKEN:-}
       STRICT_SECRETS: ${STRICT_SECRETS:-}
+      SUPPORT_EMAIL: ${SUPPORT_EMAIL:-}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-}
     volumes:
       - appdata:/app/.data
     depends_on:
       db:
         condition: service_healthy
+
+  # Background jobs (SLA alerts, escalations, retries): calls the sweep every
+  # 10 minutes. Does nothing until CRON_SECRET is set.
+  sweep:
+    image: curlimages/curl:8.17.0
+    environment:
+      CRON_SECRET: ${CRON_SECRET:-}
+    entrypoint:
+      - sh
+      - -c
+      - |
+        while true; do
+          sleep 600
+          if [ -n "$$CRON_SECRET" ]; then
+            curl -fsS -X POST -H "Authorization: Bearer $$CRON_SECRET" http://app:3000/api/internal/sweep || true
+            echo
+          fi
+        done
+    depends_on:
+      - app
+    restart: unless-stopped
 
 volumes:
   pgdata:

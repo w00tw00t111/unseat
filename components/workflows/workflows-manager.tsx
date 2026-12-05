@@ -3,10 +3,14 @@
 // The /settings/workflows list: rules in the order they run. Turn a rule on
 // or off, move it up or down, or open it. Changes show at once and are saved
 // in the background; if saving fails, the saved state comes back.
+//
+// While a save is on its way the list says "Saving…", and leaving the page
+// (reload, close the tab) asks first: Next.js sends one save at a time, so a
+// quick move that's still waiting its turn would otherwise be lost.
 
 import { ArrowDown, ArrowUp, Plus, Workflow } from "lucide-react";
 import Link from "next/link";
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { reorderWorkflowsAction, setWorkflowEnabledAction } from "@/app/(app)/settings/workflows/actions";
 import { Switch } from "@/components/ui/switch";
 import type { WorkflowDto } from "@/lib/services/workflows";
@@ -43,7 +47,16 @@ export function WorkflowsManager({ workflows }: { workflows: WorkflowDto[] }) {
     setList(workflows);
   }
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
-  const [, start] = useTransition();
+  const [saving, start] = useTransition();
+
+  // Ask before a full page unload while a save is still pending. (Moving to
+  // another page inside the app doesn't cancel it.)
+  useEffect(() => {
+    if (!saving) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [saving]);
 
   const move = (from: number, to: number) => {
     const next = [...list];
@@ -84,8 +97,8 @@ export function WorkflowsManager({ workflows }: { workflows: WorkflowDto[] }) {
         </Link>
       </div>
 
-      <p className="sr-only" role="status">
-        {status?.text}
+      <p role="status" className="mb-2 min-h-5 text-[0.78rem] text-muted-foreground">
+        {saving ? "Saving…" : status?.ok ? status.text : ""}
       </p>
       {status && !status.ok && <p className="mb-3 rounded-lg bg-destructive/10 px-3 py-2 text-[0.82rem] text-destructive">{status.text}</p>}
 
