@@ -21,12 +21,12 @@ import {
   aiRuns,
   attachments,
   fieldDefinitions,
+  jobs,
   messages,
+  slaPolicies,
   ticketEvents,
   tickets,
   users,
-  workflowRuns,
-  workflows,
 } from "@/lib/db/schema";
 import { AI_STATES, CHANNELS, RESOLVED_BY, TICKET_PRIORITIES, TICKET_STATUSES } from "@/lib/db/schema/enums";
 import { normalizeAddress } from "@/lib/email/headers";
@@ -37,6 +37,9 @@ import { Forbidden, NotFound, ValidationFailed } from "@/lib/errors";
 import { runTicketJobs } from "./intake";
 import { getSupportSender, queueEmailSend, type DbOrTx, type Tx } from "./messages";
 import { queueAgentNotification } from "./notifications";
+import { syncSla } from "./sla-engine";
+import { WORKFLOW_RUN_JOB } from "@/lib/workflows/engine";
+import { slaState, type SlaStateDto } from "@/lib/sla/state";
 import { PageInput, parseInput, type Page } from "./shared";
 import { decodeCursor, encodeCursor, escapeLike } from "./tickets-query";
 
@@ -66,11 +69,15 @@ export type TicketDto = {
   resolvedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** SLA clocks computed at read time (never written on read). */
+  sla: SlaStateDto;
 };
 
 /** A ticket plus the AI draft waiting for the agent, if any. */
 export type TicketDetailDto = TicketDto & {
   draft: { messageId: string; bodyText: string; createdAt: string } | null;
+  /** Name of the SLA policy that applies, for the header chip's tooltip. */
+  slaPolicyName: string | null;
 };
 
 export type MessageDto = {
@@ -115,15 +122,6 @@ export type TimelineItem =
       outputTokens: number;
       latencyMs: number;
       createdAt: string;
-    }
-  | {
-      kind: "workflow_run";
-      id: string;
-      workflowName: string;
-      matched: boolean;
-      actionsApplied: unknown;
-      error: string | null;
-      createdAt: string;
     };
 
 // ---------------------------------------------------------------------------
@@ -132,6 +130,8 @@ export type TimelineItem =
 
 /** Saved filters on the inbox. */
 export const TICKET_VIEWS = ["mine", "unassigned", "open", "ai_resolved", "all"] as const;
+
+export const SLA_FILTERS = ["soon", "breached"] as const;
 
 export const ListTicketsInput = PageInput.extend({
   view: z.enum(TICKET_VIEWS).optional(),
@@ -143,6 +143,9 @@ export const ListTicketsInput = PageInput.extend({
   search: z.string().max(200).optional(),
   // Rule 7: any custom field is filterable, by key. A list means "any of".
   custom: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])).optional(),
+  // "soon": a ticking target is past its 75% warning point. "breached": a
+  // target is overdue and not met.
+  sla: z.enum(SLA_FILTERS).optional(),
 });
 
 export const GetTicketInput = z.object({ number: z.number().int().positive() });
@@ -205,6 +208,14 @@ const ticketColumns = {
   resolvedAt: tickets.resolvedAt,
   createdAt: tickets.createdAt,
   updatedAt: tickets.updatedAt,
+  slaPolicyId: tickets.slaPolicyId,
+  firstResponseDueAt: tickets.firstResponseDueAt,
+  firstResponseWarnAt: tickets.firstResponseWarnAt,
+  firstResponseBreached: tickets.firstResponseBreached,
+  resolutionDueAt: tickets.resolutionDueAt,
+  resolutionWarnAt: tickets.resolutionWarnAt,
+  resolutionBreached: tickets.resolutionBreached,
+  slaPausedAt: tickets.slaPausedAt,
   requesterId: users.id,
   requesterName: users.name,
   requesterEmail: users.email,
@@ -226,7 +237,7 @@ function ticketQuery(db: DbOrTx) {
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
-function toDto(row: TicketRow): TicketDto {
+function toDto(row: TicketRow, now: Date = new Date()): TicketDto {
   return {
     number: row.number,
     subject: row.subject,
@@ -245,6 +256,7 @@ function toDto(row: TicketRow): TicketDto {
     resolvedAt: iso(row.resolvedAt),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+    sla: slaState(row, now),
   };
 }
 
@@ -302,6 +314,25 @@ function sameValue(a: unknown, b: unknown): boolean {
 // ---------------------------------------------------------------------------
 // Reads
 // ---------------------------------------------------------------------------
+
+/**
+ * SQL for the SLA filters, matching slaState on read. Uses the stored
+ * warning points and due dates (indexed), so no calendar math per row.
+ */
+function slaFilter(kind: (typeof SLA_FILTERS)[number], now: Date): SQL {
+  // Raw SQL skips the column's Date mapping, so pass an explicit timestamp.
+  const at = sql`${now.toISOString()}::timestamptz`;
+  const firstTicking = sql`${tickets.firstResponseAt} is null`;
+  const resolutionTicking = sql`${tickets.status} not in ('resolved', 'closed')`;
+  if (kind === "soon") {
+    return sql`${tickets.slaPausedAt} is null and (
+      (${firstTicking} and not ${tickets.firstResponseBreached} and ${tickets.firstResponseWarnAt} <= ${at} and ${tickets.firstResponseDueAt} > ${at})
+      or (${resolutionTicking} and not ${tickets.resolutionBreached} and ${tickets.resolutionWarnAt} <= ${at} and ${tickets.resolutionDueAt} > ${at}))`;
+  }
+  return sql`(
+    (${firstTicking} and (${tickets.firstResponseBreached} or (${tickets.slaPausedAt} is null and ${tickets.firstResponseDueAt} <= ${at})))
+    or (${resolutionTicking} and (${tickets.resolutionBreached} or (${tickets.slaPausedAt} is null and ${tickets.resolutionDueAt} <= ${at}))))`;
+}
 
 export async function list(actor: Actor, input: z.input<typeof ListTicketsInput>): Promise<Page<TicketDto>> {
   const filters = parseInput(ListTicketsInput, input);
@@ -373,6 +404,9 @@ export async function list(actor: Actor, input: z.input<typeof ListTicketsInput>
     }
   }
 
+  const now = new Date();
+  if (filters.sla) where.push(slaFilter(filters.sla, now));
+
   const cursor = filters.cursor ? decodeCursor(filters.cursor) : null;
   if (filters.cursor && !cursor) throw new ValidationFailed({ cursor: "Invalid cursor" });
   if (cursor) {
@@ -392,7 +426,7 @@ export async function list(actor: Actor, input: z.input<typeof ListTicketsInput>
   const page = rows.slice(0, filters.limit);
   const last = page[page.length - 1];
   return {
-    items: page.map((row) => toDto(row as TicketRow)),
+    items: page.map((row) => toDto(row as TicketRow, now)),
     nextCursor: rows.length > filters.limit && last ? encodeCursor({ createdAt: last.cursorAt, id: last.id }) : null,
   };
 }
@@ -401,7 +435,13 @@ export async function get(actor: Actor, input: z.input<typeof GetTicketInput>): 
   const { number } = parseInput(GetTicketInput, input);
   const db = getDb();
   const row = await loadTicket(db, actor, number);
-  return { ...toDto(row), draft: await findDraft(db, row.id) };
+  const [draft, policy] = await Promise.all([
+    findDraft(db, row.id),
+    row.slaPolicyId
+      ? db.select({ name: slaPolicies.name }).from(slaPolicies).where(eq(slaPolicies.id, row.slaPolicyId)).then((r) => r[0])
+      : undefined,
+  ]);
+  return { ...toDto(row), draft, slaPolicyName: policy?.name ?? null };
 }
 
 /**
@@ -487,7 +527,9 @@ export async function listMessages(
 
 /**
  * Everything that happened on a ticket, oldest first: messages, events, AI
- * steps and workflow runs. This is the read model for the ticket page.
+ * steps. This is the read model for the ticket page. Workflows show up as
+ * their `workflow_ran` events: only rules that matched, never the misses
+ * the engine also logs in workflow_runs.
  */
 export async function timeline(actor: Actor, input: z.input<typeof GetTicketInput>): Promise<TimelineItem[]> {
   const { number } = parseInput(GetTicketInput, input);
@@ -496,7 +538,7 @@ export async function timeline(actor: Actor, input: z.input<typeof GetTicketInpu
   if (requesterScope(actor)) throw new Forbidden("Requesters can't view the timeline");
 
   const actors = alias(users, "event_actors");
-  const [msgs, events, runs, wfRuns] = await Promise.all([
+  const [msgs, events, runs] = await Promise.all([
     loadMessages(db, row.id),
     db
       .select({ event: ticketEvents, actorName: actors.name })
@@ -506,11 +548,6 @@ export async function timeline(actor: Actor, input: z.input<typeof GetTicketInpu
       // Full database precision; the stable sort below keeps this order on ties.
       .orderBy(asc(ticketEvents.createdAt)),
     db.select().from(aiRuns).where(eq(aiRuns.ticketId, row.id)),
-    db
-      .select({ run: workflowRuns, name: workflows.name })
-      .from(workflowRuns)
-      .innerJoin(workflows, eq(workflows.id, workflowRuns.workflowId))
-      .where(eq(workflowRuns.ticketId, row.id)),
   ]);
 
   const items: TimelineItem[] = [
@@ -541,22 +578,13 @@ export async function timeline(actor: Actor, input: z.input<typeof GetTicketInpu
       latencyMs: r.latencyMs,
       createdAt: r.createdAt.toISOString(),
     })),
-    ...wfRuns.map(({ run: r, name }) => ({
-      kind: "workflow_run" as const,
-      id: r.id,
-      workflowName: name,
-      matched: r.matched,
-      actionsApplied: r.actionsApplied,
-      error: r.error,
-      createdAt: r.createdAt.toISOString(),
-    })),
   ];
   // "created" always comes first: it's the start of the history, even though
   // it's written a moment after the first message in the same transaction.
   // Other ties (same millisecond) are broken by meaning: messages, then the
   // events they caused. The sort is stable, so events keep their query order.
   const isCreated = (item: TimelineItem) => item.kind === "event" && item.type === "created";
-  const rank = (item: TimelineItem) => ({ message: 1, event: 2, ai_run: 3, workflow_run: 4 })[item.kind];
+  const rank = (item: TimelineItem) => ({ message: 1, event: 2, ai_run: 3 })[item.kind];
   return items.sort(
     (a, b) => Number(isCreated(b)) - Number(isCreated(a)) || a.createdAt.localeCompare(b.createdAt) || rank(a) - rank(b),
   );
@@ -618,15 +646,23 @@ export async function create(actor: Actor, input: z.input<typeof CreateTicketInp
         meta: { via: actor.type, messageId: message.id, direction: "in", visibility: "public", authorType: "requester" },
       });
     }
+    // Picks the SLA policy and sets the due dates (sla_applied).
+    await syncSla(tx, actor, ticket.id);
     return ticket.number;
   });
   return toDto(await loadTicket(db, actor, number));
 }
 
-/** Change status, priority, category, assignee, tags, summary or custom fields. One event per change. */
-export async function update(actor: Actor, input: z.input<typeof UpdateTicketInput>): Promise<TicketDto> {
+/**
+ * Change status, priority, category, assignee, tags, summary or custom fields. One event per change.
+ *
+ * Pass `db` to run inside a caller's transaction (the workflow engine does,
+ * so a rule's run, its changes and its events commit or roll back together).
+ * Everything here stays inside it: emails and jobs are only queued, never
+ * run, until the caller commits.
+ */
+export async function update(actor: Actor, input: z.input<typeof UpdateTicketInput>, db: DbOrTx = getDb()): Promise<TicketDto> {
   const data = parseInput(UpdateTicketInput, input);
-  const db = getDb();
 
   await db.transaction(async (tx) => {
     // Lock the row so two agents changing the same ticket at once can't
@@ -732,6 +768,20 @@ export async function update(actor: Actor, input: z.input<typeof UpdateTicketInp
 
     await tx.update(tickets).set(patch).where(eq(tickets.id, ticketId));
     for (const event of events) await writeTicketEvent(tx, actor, event);
+    // Priority, status and any field a policy looks at can move the SLA:
+    // pause on pending, re-match the policy, met on resolve, restart on reopen.
+    await syncSla(tx, actor, ticketId);
+
+    // People's edits (UI, API, MCP) run "ticket.updated" workflows. Changes
+    // made by workflows, the AI or the system don't, so nothing cascades twice.
+    if (actor.type === "user" || actor.type === "api_key" || actor.type === "mcp") {
+      const eventKey = randomUUID();
+      await tx.insert(jobs).values({
+        type: WORKFLOW_RUN_JOB,
+        payload: { ticketId, trigger: "ticket.updated", changes: workflowChanges(events, current.tags, patch.tags), eventKey },
+        idempotencyKey: `workflows:${eventKey}`,
+      });
+    }
 
     // Tell the new assignee, unless they assigned the ticket to themselves.
     if (newAssignee && newAssignee !== actor.id) {
@@ -748,8 +798,32 @@ export async function update(actor: Actor, input: z.input<typeof UpdateTicketInp
   return toDto(await loadTicket(db, actor, data.number));
 }
 
-/** Public reply to the requester, sent by email from the support address. */
-export async function reply(actor: Actor, input: z.input<typeof ReplyInput>): Promise<{ messageId: string }> {
+/** What an update changed, keyed by condition field name ("priority", "custom.plan"). */
+function workflowChanges(
+  events: Parameters<typeof writeTicketEvent>[2][],
+  tagsBefore: string[],
+  tagsAfter: string[] | undefined,
+): Record<string, { from: unknown; to: unknown }> {
+  const changes: Record<string, { from: unknown; to: unknown }> = {};
+  for (const e of events) {
+    if (e.type === "status_changed") changes.status = { from: e.oldValue, to: e.newValue };
+    else if (e.type === "field_changed" && e.field) changes[e.field] = { from: e.oldValue, to: e.newValue };
+    else if (e.type === "assigned") changes.assignee = { from: e.oldValue ?? null, to: e.newValue ?? null };
+    else if (e.type === "custom_field_changed" && e.field) changes[`custom.${e.field}`] = { from: e.oldValue ?? null, to: e.newValue ?? null };
+  }
+  if (tagsAfter) changes.tags = { from: tagsBefore, to: tagsAfter };
+  return changes;
+}
+
+/**
+ * Public reply to the requester, sent by email from the support address.
+ *
+ * Pass `db` to run inside a caller's transaction (the workflow engine does,
+ * so a rule's run, its changes and its events commit or roll back together).
+ * Everything here stays inside it: emails and jobs are only queued, never
+ * run, until the caller commits.
+ */
+export async function reply(actor: Actor, input: z.input<typeof ReplyInput>, db: DbOrTx = getDb()): Promise<{ messageId: string }> {
   const data = parseInput(ReplyInput, input);
   assertCan(actor, "ticket.reply");
   // Rule 8: the AI may only send when an admin enabled auto-send, it's
@@ -757,7 +831,6 @@ export async function reply(actor: Actor, input: z.input<typeof ReplyInput>): Pr
   if (actor.type === "ai") {
     await assertAiReplyAllowed({ citedArticleIds: data.citedArticleIds, confidence: data.confidence });
   }
-  const db = getDb();
   return db.transaction(async (tx) => {
     const current = await loadTicket(tx, actor, data.number);
     assertCan(actor, "ticket.reply", { requesterId: current.requesterId });
@@ -800,15 +873,23 @@ export async function reply(actor: Actor, input: z.input<typeof ReplyInput>): Pr
       await tx.update(tickets).set({ status: "open" }).where(eq(tickets.id, current.id));
       await writeTicketEvent(tx, actor, { ticketId: current.id, type: "status_changed", field: "status", oldValue: "new", newValue: "open" });
     }
+    // The first public reply by an agent or the AI meets first response.
+    await syncSla(tx, actor, current.id);
     return { messageId: message.id };
   });
 }
 
-/** Internal note, visible to agents only. AI drafts are internal notes written by the AI. */
-export async function addNote(actor: Actor, input: z.input<typeof AddNoteInput>): Promise<{ messageId: string }> {
+/**
+ * Internal note, visible to agents only. AI drafts are internal notes written by the AI.
+ *
+ * Pass `db` to run inside a caller's transaction (the workflow engine does,
+ * so a rule's run, its changes and its events commit or roll back together).
+ * Everything here stays inside it: emails and jobs are only queued, never
+ * run, until the caller commits.
+ */
+export async function addNote(actor: Actor, input: z.input<typeof AddNoteInput>, db: DbOrTx = getDb()): Promise<{ messageId: string }> {
   const data = parseInput(AddNoteInput, input);
   assertCan(actor, "ticket.note");
-  const db = getDb();
   return db.transaction(async (tx) => {
     const current = await loadTicket(tx, actor, data.number);
     const [message] = await tx

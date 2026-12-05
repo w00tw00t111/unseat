@@ -26,6 +26,15 @@ const AUTO_REPLY_SUBJECTS: RegExp[] = [
  */
 const MACHINE_SENDERS = /^(mailer-daemon|postmaster)@/i;
 
+/**
+ * The Auto-Submitted value for a message we send, by who wrote it (RFC 3834).
+ * Workflow replies and auto-acks ("system") and auto-sent AI answers ("ai")
+ * are automatic replies; a person's reply is not marked.
+ */
+export function autoSubmittedFor(authorType: string): "auto-replied" | undefined {
+  return authorType === "system" || authorType === "ai" ? "auto-replied" : undefined;
+}
+
 /** Addresses we must never send an automatic reply to. */
 export const NO_REPLY_SENDERS = /^(mailer-daemon|postmaster|no-?reply|do-?not-?reply)[@+.-]/i;
 

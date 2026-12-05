@@ -1,0 +1,44 @@
+// Placeholders in workflow notes and reply templates:
+//   "Hi {{requester.name}}, we got ticket #{{ticket.number}} about {{ticket.subject}}."
+//   "Device: {{custom.device_type}}"
+//
+// Unknown placeholders become empty text, never an error, so a renamed or
+// archived field can't stop a workflow. Values are inserted as plain text;
+// replies are sent as text email, so nothing here is ever treated as HTML.
+
+export type TemplateContext = {
+  ticket: { number: number; subject: string; status: string; priority: string; category: string | null };
+  requester: { name: string | null; email: string };
+  /** Custom values already formatted for people (option labels, "Yes"/"No"). */
+  custom: Record<string, string>;
+};
+
+const PLACEHOLDER = /\{\{\s*([a-z_]+)\.([a-z0-9_]+)\s*\}\}/gi;
+
+export function renderTemplate(body: string, context: TemplateContext): string {
+  return body.replace(PLACEHOLDER, (_match, scope: string, key: string) => {
+    const value = lookup(context, scope.toLowerCase(), key.toLowerCase());
+    return value === null || value === undefined ? "" : String(value);
+  });
+}
+
+function lookup(context: TemplateContext, scope: string, key: string): unknown {
+  if (scope === "ticket") return (context.ticket as Record<string, unknown>)[key];
+  if (scope === "requester") {
+    // Fall back to the address when a requester has no name.
+    if (key === "name") return context.requester.name || context.requester.email;
+    return (context.requester as Record<string, unknown>)[key];
+  }
+  if (scope === "custom") return context.custom[key];
+  return null;
+}
+
+/** The placeholders the builder lists under the message box. */
+export const TEMPLATE_PLACEHOLDERS = [
+  "{{ticket.number}}",
+  "{{ticket.subject}}",
+  "{{ticket.status}}",
+  "{{ticket.priority}}",
+  "{{requester.name}}",
+  "{{requester.email}}",
+] as const;

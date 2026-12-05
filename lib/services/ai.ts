@@ -238,13 +238,15 @@ export async function getAutoSendSettings(): Promise<{ autoSend: boolean; thresh
 // Pipeline bookkeeping (called by lib/ai/pipeline.ts only)
 // ---------------------------------------------------------------------------
 
-type AiState = (typeof AI_STATES)[number];
+export type AiState = (typeof AI_STATES)[number];
 
 export type ClaimedTicket = {
   id: string;
   number: number;
   subject: string;
   requesterId: string;
+  /** ai_state before the claim, so a single workflow step can put it back. */
+  previousState: AiState;
 };
 
 /** A run left "running" longer than this is assumed crashed and may be taken over. */
@@ -252,26 +254,59 @@ const STALE_RUN_MINUTES = 10;
 
 /**
  * Marks the ticket as "AI running" so two copies of the pipeline (a retry
- * racing the first attempt) never work the same ticket at once. A single
- * UPDATE ... WHERE is atomic in Postgres, so only one caller wins.
+ * racing the first attempt) never work the same ticket at once. The row is
+ * locked and updated in one statement, so only one caller wins.
  */
 export async function claimTicketForAi(
   ticketId: string,
 ): Promise<{ outcome: "claimed"; ticket: ClaimedTicket } | { outcome: "busy" | "missing" }> {
   const db = getDb();
-  const rows = await db
-    .update(tickets)
-    .set({ aiState: "running", updatedAt: new Date() })
-    .where(
-      and(
-        eq(tickets.id, ticketId),
-        sql`(${tickets.aiState} <> 'running' or ${tickets.updatedAt} < now() - make_interval(mins => ${STALE_RUN_MINUTES}))`,
-      ),
-    )
-    .returning({ id: tickets.id, number: tickets.number, subject: tickets.subject, requesterId: tickets.requesterId });
-  if (rows[0]) return { outcome: "claimed", ticket: rows[0] };
+  const rows = (await db.execute(sql`
+    with prev as (select id, ai_state from tickets where id = ${ticketId} for update)
+    update tickets t set ai_state = 'running', updated_at = now()
+    from prev
+    where t.id = prev.id
+      and (prev.ai_state <> 'running' or t.updated_at < now() - make_interval(mins => ${STALE_RUN_MINUTES}))
+    returning t.id, t.number, t.subject, t.requester_id, prev.ai_state as previous_state`)) as unknown as {
+    id: string;
+    number: number;
+    subject: string;
+    requester_id: string;
+    previous_state: AiState;
+  }[];
+  const row = rows[0];
+  if (row) {
+    return {
+      outcome: "claimed",
+      ticket: { id: row.id, number: row.number, subject: row.subject, requesterId: row.requester_id, previousState: row.previous_state },
+    };
+  }
   const exists = await db.select({ id: tickets.id }).from(tickets).where(eq(tickets.id, ticketId)).limit(1);
   return { outcome: exists[0] ? "busy" : "missing" };
+}
+
+/**
+ * The database's clock. ticket_events use clock_timestamp(), so a "since"
+ * taken from here can never miss events because the app's clock drifts.
+ */
+export async function databaseNow(): Promise<Date> {
+  const rows = (await getDb().execute(sql`select clock_timestamp() as now`)) as unknown as { now: Date | string }[];
+  return new Date(rows[0].now);
+}
+
+/**
+ * Ends a claim without recording a change: puts ai_state back to what it was
+ * before claimTicketForAi. Used by single workflow steps (lib/ai/run-step.ts),
+ * which shouldn't mark the whole pipeline "done". The claim wrote no event,
+ * so the release writes none either; each step has its own ai_step event.
+ */
+export async function releaseTicketForAi(ticketId: string, state: AiState): Promise<void> {
+  // A stale "running" left by a crash isn't worth restoring.
+  const next = state === "running" ? "none" : state;
+  await getDb()
+    .update(tickets)
+    .set({ aiState: next })
+    .where(and(eq(tickets.id, ticketId), eq(tickets.aiState, "running")));
 }
 
 /** Sets ai_state (done, failed, skipped) and records it on the timeline (Rule 6). */

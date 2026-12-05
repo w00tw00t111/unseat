@@ -20,6 +20,11 @@ export type OutboundEmail = {
   /** Threading headers so the reply lands in the same conversation. */
   inReplyTo?: string;
   references?: string[];
+  /**
+   * Sent as the `Auto-Submitted` header (RFC 3834) on mail no person wrote,
+   * so other systems' autoresponders don't answer it. Agent replies have none.
+   */
+  autoSubmitted?: "auto-replied" | "auto-generated";
 };
 
 export type InboundAttachment = {

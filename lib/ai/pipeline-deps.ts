@@ -16,6 +16,12 @@ export function pipelineDeps(): PipelineDeps {
     resolveModel: aiService.resolveAiModel,
     claim: aiService.claimTicketForAi,
     setState: aiService.setAiState,
+    release: aiService.releaseTicketForAi,
+    databaseNow: aiService.databaseNow,
+    async currentTriage(number) {
+      const t = await tickets.get(actor, { number });
+      return { category: t.category, priority: t.priority };
+    },
     markSkipped: aiService.markAiSkippedIfUntouched,
     findCompletedStep: aiService.findCompletedStep,
     recordRun: (ticketId, messageId, run) => aiService.recordAiRun({ ticketId, messageId, ...run }),

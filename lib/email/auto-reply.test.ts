@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectAutoReply } from "./auto-reply";
+import { autoSubmittedFor, detectAutoReply } from "./auto-reply";
 
 const person = { headers: {}, subject: "My laptop won't start", fromAddress: "ann@acme.example" };
 
@@ -45,5 +45,14 @@ describe("detectAutoReply", () => {
 
   it("does not drop subjects that merely mention the office", () => {
     expect(detectAutoReply({ ...person, subject: "Printer in the office is out of toner" })).toBeNull();
+  });
+});
+
+describe("autoSubmittedFor", () => {
+  it("marks system and AI replies as automatic, never a person's", () => {
+    expect(autoSubmittedFor("system")).toBe("auto-replied");
+    expect(autoSubmittedFor("ai")).toBe("auto-replied");
+    expect(autoSubmittedFor("agent")).toBeUndefined();
+    expect(autoSubmittedFor("requester")).toBeUndefined();
   });
 });

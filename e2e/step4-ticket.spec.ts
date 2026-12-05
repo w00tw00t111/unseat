@@ -95,6 +95,8 @@ test("an agent takes a new ticket, notes it, replies and resolves it without lea
     expect(sent, "reply in the outbox").toBeTruthy();
     expect(sent!.subject).toContain(`[#${number}]`);
     expect(sent!.from.address).toBe(SUPPORT);
+    // An agent's reply isn't automatic mail, so it carries no Auto-Submitted header.
+    expect(sent!.autoSubmitted).toBeUndefined();
   }).toPass({ timeout: 15_000 });
 });
 

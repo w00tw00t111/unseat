@@ -93,7 +93,7 @@ describe("tickets service", () => {
   it("create writes created and message_added", async () => {
     const t = await newTicket();
     expect(t).toMatchObject({ subject: "VPN down", status: "new", requester: { email: "ann@acme-robotics.example" } });
-    expect((await events(t.number)).map((e) => e.type)).toEqual(["created", "message_added"]);
+    expect((await events(t.number)).map((e) => e.type)).toEqual(["created", "message_added", "sla_applied"]);
   });
 
   it("writes one event per change and nothing for a no-op", async () => {
@@ -144,6 +144,8 @@ describe("tickets service", () => {
     await svc.runPendingWork(t.number);
     const sent = (await readOutbox()).slice(before);
     expect(sent.map((m) => m.to[0].address)).toEqual(["leo@acme-robotics.example"]);
+    // Machine-written notification: marked so out-of-office tools don't answer it (RFC 3834).
+    expect(sent[0].autoSubmitted).toBe("auto-generated");
   });
 
   it("validates custom values and assignees", async () => {
@@ -187,6 +189,8 @@ describe("tickets service", () => {
     const sent = (await readOutbox()).slice(before);
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ text: "Try restarting.", to: [{ address: "reply@acme-robotics.example" }] });
+    // A person wrote it: no Auto-Submitted header.
+    expect(sent[0].autoSubmitted).toBeUndefined();
     const after = await svc.get(agent, { number: t.number });
     expect(after.status).toBe("open");
     expect(after.firstResponseAt).not.toBeNull();
@@ -268,11 +272,64 @@ describe("tickets service", () => {
     expect((await svc.listMessages(requester, { number: mine.number })).map((m) => m.visibility)).toEqual(["public"]);
   });
 
+  it("queues ticket.updated workflows for people's edits only, with what changed", async () => {
+    const created = await newTicket("Workflow trigger");
+    const [t] = await db.select({ id: tickets.id, number: tickets.number }).from(tickets).where(eq(tickets.number, created.number));
+    const workflowJobs = async () =>
+      (await db.select().from(jobs).where(eq(jobs.type, "workflows.run"))).filter(
+        (j) => (j.payload as { ticketId: string }).ticketId === t.id,
+      );
+    await svc.update(agent, { number: t.number, priority: "high", tags: ["vip"] });
+    const [job] = await workflowJobs();
+    expect(job.payload).toMatchObject({
+      trigger: "ticket.updated",
+      changes: { priority: { from: "normal", to: "high" }, tags: { from: [], to: ["vip"] } },
+    });
+    expect(job.idempotencyKey).toBe(`workflows:${(job.payload as { eventKey: string }).eventKey}`);
+    // Workflow, AI and system changes never queue another run (no double cascade).
+    await svc.update(systemActor(), { number: t.number, priority: "low" });
+    await svc.update(aiActor(), { number: t.number, category: "Hardware" });
+    expect(await workflowJobs()).toHaveLength(1);
+  });
+
+  it("runs inside a caller's transaction and rolls back with it", async () => {
+    const t = await newTicket("Caller transaction");
+    const [row] = await db.select().from(tickets).where(eq(tickets.number, t.number));
+    const eventCount = async () => (await db.select().from(ticketEvents).where(eq(ticketEvents.ticketId, row.id))).length;
+    const jobCount = async () =>
+      (await db.select().from(jobs)).filter((j) => (j.payload as { ticketId?: string }).ticketId === row.id).length;
+    const before = { events: await eventCount(), jobs: await jobCount() };
+
+    // Like the workflow engine: several writes in one outer transaction, then a failure.
+    await expect(
+      db.transaction(async (tx) => {
+        await svc.update(agent, { number: t.number, priority: "urgent", assigneeId: otherAgentId, status: "open" }, tx);
+        await svc.addNote(agent, { number: t.number, bodyText: "Escalating." }, tx);
+        await svc.reply(agent, { number: t.number, bodyText: "On it." }, tx);
+        // Visible inside the transaction...
+        const [inside] = await tx.select().from(tickets).where(eq(tickets.id, row.id));
+        expect(inside.priority).toBe("urgent");
+        throw new Error("a later workflow action failed");
+      }),
+    ).rejects.toThrow("a later workflow action failed");
+
+    // ...and gone after it rolled back: no change, no event, no message, no queued email or job.
+    const [after] = await db.select().from(tickets).where(eq(tickets.id, row.id));
+    expect(after).toMatchObject({ priority: row.priority, status: row.status, assigneeId: null, firstResponseAt: null });
+    expect(await eventCount()).toBe(before.events);
+    expect(await jobCount()).toBe(before.jobs);
+    expect(await db.select().from(messages).where(eq(messages.ticketId, row.id))).toHaveLength(1);
+
+    // Committed when the outer transaction succeeds.
+    await db.transaction((tx) => svc.update(agent, { number: t.number, priority: "high" }, tx));
+    expect((await db.select().from(tickets).where(eq(tickets.id, row.id)))[0].priority).toBe("high");
+  });
+
   it("timeline merges messages and events in order", async () => {
     const t = await newTicket("Timeline");
     await svc.update(agent, { number: t.number, status: "open" });
     const items = await svc.timeline(agent, { number: t.number });
-    expect(items.map((i) => (i.kind === "event" ? i.type : i.kind))).toEqual(["created", "message", "message_added", "status_changed"]);
+    expect(items.map((i) => (i.kind === "event" ? i.type : i.kind))).toEqual(["created", "message", "message_added", "sla_applied", "status_changed"]);
     const status = items.find((i) => i.kind === "event" && i.type === "status_changed");
     expect(status).toMatchObject({ actorName: "Kim Agent" });
     await expect(svc.timeline(agent, { number: 99999 })).rejects.toBeInstanceOf(NotFound);

@@ -63,12 +63,21 @@ export type StepRecord = {
   meta?: Record<string, unknown>;
 };
 
+export type AiStateValue = "none" | "pending" | "running" | "done" | "failed" | "skipped";
+
 export interface PipelineDeps {
   resolveModel(): Promise<{ provider: string; modelId: string; model: LanguageModel } | null>;
   claim(ticketId: string): Promise<
-    { outcome: "claimed"; ticket: { id: string; number: number; subject: string; requesterId: string } } | { outcome: "busy" | "missing" }
+    | { outcome: "claimed"; ticket: { id: string; number: number; subject: string; requesterId: string; previousState?: AiStateValue } }
+    | { outcome: "busy" | "missing" }
   >;
   setState(ticketId: string, state: "done" | "failed", meta?: Record<string, unknown>): Promise<void>;
+  /** Ends a claim by restoring the earlier ai_state, with no event (single workflow steps). */
+  release(ticketId: string, state: AiStateValue): Promise<void>;
+  /** The database's clock (clock_timestamp()), the same clock ticket_events use. */
+  databaseNow(): Promise<Date>;
+  /** The ticket's current category and priority (a standalone draft step needs them). */
+  currentTriage(ticketNumber: number): Promise<{ category: string | null; priority: string }>;
   markSkipped(ticketId: string): Promise<void>;
   findCompletedStep(ticketId: string, messageId: string, step: string): Promise<Record<string, unknown> | null>;
   recordRun(ticketId: string, messageId: string, run: StepRecord): Promise<void>;
@@ -131,9 +140,11 @@ export async function runAiPipelineWith(deps: PipelineDeps, input: PipelineInput
 // ---------------------------------------------------------------------------
 
 type Ticket = { id: string; number: number; subject: string; requesterId: string };
-type Model = { provider: string; modelId: string; model: LanguageModel };
+export type ResolvedModel = { provider: string; modelId: string; model: LanguageModel };
+type Model = ResolvedModel;
 
-class PipelineRun {
+/** Exported for run-step.ts, which runs one step of it on its own. */
+export class PipelineRun {
   changedFields: string[] = [];
   private threadCache: PipelineMessage[] | null = null;
 
@@ -141,7 +152,13 @@ class PipelineRun {
     private deps: PipelineDeps,
     private ai: Model,
     private ticket: Ticket,
+    /** The triggering message id, or any idempotency key (run-step.ts). */
     private messageId: string,
+    /**
+     * Standalone steps aren't tied to a message: duplicate-reply checks then
+     * only look at what was written since this time (epoch ms).
+     */
+    private sinceMs?: number,
   ) {}
 
   async fullPipeline(): Promise<void> {
@@ -175,7 +192,7 @@ class PipelineRun {
   }
 
   // Step 1 ------------------------------------------------------------------
-  private async triage(): Promise<{ category: string | null; priority: string; searchQuery: string }> {
+  async triage(): Promise<{ category: string | null; priority: string; searchQuery: string }> {
     const done = await this.deps.findCompletedStep(this.ticket.id, this.messageId, "triage");
     if (done) {
       this.changedFields.push(...((done.changedFields as string[]) ?? []));
@@ -187,7 +204,8 @@ class PipelineRun {
     }
 
     const thread = await this.thread();
-    const trigger = thread.find((m) => m.id === this.messageId) ?? thread.find((m) => m.direction === "in");
+    // The triggering message, or for a standalone step the latest one from the customer.
+    const trigger = thread.find((m) => m.id === this.messageId) ?? thread.findLast((m) => m.direction === "in");
     const fields = (await this.deps.fillableFields()).filter((f) => f.aiFillable && !f.archived);
     const prompt = triagePrompt({
       subject: this.ticket.subject,
@@ -227,7 +245,7 @@ class PipelineRun {
   }
 
   // Step 3 (Postgres full-text search, no model call) ------------------------
-  private async kbSearch(query: string): Promise<ArticleForPrompt[]> {
+  async kbSearch(query: string): Promise<ArticleForPrompt[]> {
     const done = await this.deps.findCompletedStep(this.ticket.id, this.messageId, "kb_search");
     if (done) {
       // Re-read the same articles; any that were unpublished since drop out.
@@ -303,7 +321,7 @@ class PipelineRun {
   }
 
   // Step 5 ------------------------------------------------------------------
-  private async handoffDraft(triage: { category: string | null; priority: string }, articles: ArticleForPrompt[]): Promise<void> {
+  async handoffDraft(triage: { category: string | null; priority: string }, articles: ArticleForPrompt[]): Promise<void> {
     if (await this.deps.findCompletedStep(this.ticket.id, this.messageId, "draft")) return;
     const agents = await this.deps.agents();
     const prompt = draftPrompt({ subject: this.ticket.subject, thread: await this.thread(), triage, articles, agents });
@@ -345,7 +363,7 @@ class PipelineRun {
   private async aiAlreadyWrote(visibility: "public" | "internal"): Promise<boolean> {
     const all = await this.deps.thread(this.ticket.number);
     const trigger = all.find((m) => m.id === this.messageId);
-    const since = trigger ? Date.parse(trigger.createdAt) : 0;
+    const since = this.sinceMs ?? (trigger ? Date.parse(trigger.createdAt) : 0);
     return all.some((m) => m.authorType === "ai" && m.visibility === visibility && Date.parse(m.createdAt) >= since);
   }
 

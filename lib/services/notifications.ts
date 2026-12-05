@@ -149,6 +149,10 @@ export async function deliverNotification(notificationId: string, db: Db = getDb
     subject: withSubjectToken(row.subject, row.ticketNumber),
     text: lines.join("\n"),
     messageId: row.notification.emailMessageId,
+    // Machine-written (RFC 3834), so an agent's out-of-office tool doesn't
+    // answer it. The agent's own reply is a person's mail and still verifies
+    // by its Reply-To token and In-Reply-To as before.
+    autoSubmitted: "auto-generated",
   });
   await db
     .update(notifications)

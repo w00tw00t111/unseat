@@ -1,14 +1,16 @@
 // The ticket timeline: messages as cards, everything else (status changes,
-// assignments, AI steps, workflow runs) as one quiet line each. Anything the
+// assignments, AI steps, workflows that ran) as one quiet line each. Anything the
 // AI wrote or did carries the "AI" badge so it's never mistaken for a person.
 
-import { Bot, CircleDot, GitBranch, Lock, Mail, Paperclip, ShieldAlert, Tag, UserRound } from "lucide-react";
+import { AlarmClock, Bot, CircleDot, Lock, Mail, Paperclip, ShieldAlert, Tag, Timer, UserRound } from "lucide-react";
+import { WorkflowRunItem } from "@/components/workflows/workflow-run-item";
 import type { TimelineItem } from "@/lib/services/tickets";
 import { formatFieldValue, type FieldDefForSchema } from "@/lib/fields/schema";
 import { cn } from "@/lib/utils";
 import { AiBadge, PRIORITY_LABEL, STATUS_LABEL } from "./chips";
 import { EmailBody } from "./email-body";
 import { fullDate } from "./format";
+import { TARGET_LABEL, shortDuration } from "./sla-format";
 
 type MessageItem = Extract<TimelineItem, { kind: "message" }>;
 type EventItem = Extract<TimelineItem, { kind: "event" }>;
@@ -19,6 +21,8 @@ export type TimelineContext = {
   /** Email-created tickets were opened by the requester, so they get the credit. */
   requesterName: string;
   timeZone: string;
+  /** Admins get a link from each workflow entry to its rule. */
+  isAdmin: boolean;
 };
 
 const label = (value: unknown) => (value === null || value === undefined || value === "" ? "none" : String(value));
@@ -79,7 +83,7 @@ function describe(event: EventItem, ctx: TimelineContext): string | null {
     case "sla_met":
     case "sla_paused":
     case "sla_resumed":
-      return event.type.replace("sla_", "SLA ").replace("_", " ");
+      return describeSla(event, ctx);
     // Messages are shown as cards; their events would only repeat them.
     case "message_added":
       return null;
@@ -88,7 +92,59 @@ function describe(event: EventItem, ctx: TimelineContext): string | null {
   }
 }
 
+const SLA_REASON: Record<string, string> = {
+  created: "",
+  priority: " after the priority changed",
+  policy: "",
+  calendar: " after its calendar changed",
+  targets: " after the policy changed",
+  reopened: " and restarted the resolution clock",
+};
+
+/**
+ * SLA lines answer "which policy, why, and by when" (the glass box), e.g.
+ * "applied policy Default (Urgent): first response by Dec 7, 9:00 AM".
+ */
+function describeSla(event: EventItem, ctx: TimelineContext): string {
+  const m = event.meta as Record<string, unknown>;
+  const when = (iso: unknown) =>
+    typeof iso === "string"
+      ? new Date(iso).toLocaleString("en", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: ctx.timeZone })
+      : "no target";
+  const target = TARGET_LABEL[m.target as keyof typeof TARGET_LABEL]?.toLowerCase() ?? "target";
+  switch (event.type) {
+    case "sla_applied": {
+      const priority = PRIORITY_LABEL[m.priority as keyof typeof PRIORITY_LABEL] ?? label(m.priority);
+      const matched = Array.isArray(m.matchedOn) && m.matchedOn.length ? ` (matched on ${m.matchedOn.join(", ")})` : "";
+      const reason = SLA_REASON[String(m.reason)] ?? "";
+      return `applied ${label(m.policyName)} (${priority})${matched}${reason}: respond by ${when(m.firstResponseDueAt)}, resolve by ${when(m.resolutionDueAt)}`;
+    }
+    case "sla_warning":
+      return `warned: ${target} is past 75% of its target, due ${when(m.dueAt)}`;
+    case "sla_breached": {
+      const escalation = (m.escalation ?? {}) as { priority?: string; assigneeId?: string };
+      const steps = [
+        escalation.priority ? `raising priority to ${PRIORITY_LABEL[escalation.priority as keyof typeof PRIORITY_LABEL] ?? escalation.priority}` : null,
+        escalation.assigneeId ? `reassigning to ${ctx.people[escalation.assigneeId] ?? "another agent"}` : null,
+      ].filter(Boolean);
+      return `recorded a breach: ${target} was due ${when(m.dueAt)}${steps.length ? `, ${steps.join(" and ")}` : ""}`;
+    }
+    case "sla_met":
+      return m.met ? `${target} target met on time` : `${target} target met late (was due ${when(m.dueAt)})`;
+    case "sla_paused":
+      return "paused the clock while waiting on the requester";
+    case "sla_resumed": {
+      const seconds = typeof m.pausedSeconds === "number" ? m.pausedSeconds : 0;
+      return `resumed the clock after ${shortDuration(seconds * 1000)} paused; resolution now due ${when(m.resolutionDueAt)}`;
+    }
+    default:
+      return event.type;
+  }
+}
+
 function actorName(event: EventItem, ctx: TimelineContext): string {
+  // SLA lines are about the clock, not whoever's change moved it.
+  if (event.type.startsWith("sla_")) return "SLA";
   if (event.actorName) return event.actorName;
   if (event.actorType === "ai") return "AI";
   if (event.actorType === "workflow") return "A workflow";
@@ -100,6 +156,9 @@ function EventIcon({ type }: { type: string }) {
   const className = "size-3.5";
   if (type.startsWith("tag")) return <Tag aria-hidden className={className} />;
   if (type === "assigned") return <UserRound aria-hidden className={className} />;
+  if (type === "sla_breached") return <AlarmClock aria-hidden className={cn(className, "text-destructive")} />;
+  if (type === "sla_warning") return <Timer aria-hidden className={cn(className, "text-warning")} />;
+  if (type.startsWith("sla_")) return <Timer aria-hidden className={className} />;
   return <CircleDot aria-hidden className={className} />;
 }
 
@@ -149,23 +208,6 @@ function AiRunRow({ run }: { run: Extract<TimelineItem, { kind: "ai_run" }> }) {
           </pre>
         </div>
       </details>
-    </li>
-  );
-}
-
-function WorkflowRow({ run, timeZone }: { run: Extract<TimelineItem, { kind: "workflow_run" }>; timeZone: string }) {
-  return (
-    <li className="flex items-start gap-2.5 py-1.5 pl-1 text-[0.8rem] text-muted-foreground">
-      <span className="mt-0.5 grid size-5 shrink-0 place-items-center">
-        <GitBranch aria-hidden className="size-3.5" />
-      </span>
-      <p className="min-w-0 flex-1 leading-snug">
-        Workflow <span className="font-medium text-foreground">{run.workflowName}</span>{" "}
-        {run.error ? <span className="text-destructive">failed: {run.error}</span> : run.matched ? "ran" : "checked, no match"}
-        <time dateTime={run.createdAt} className="ml-2 whitespace-nowrap text-[0.72rem]">
-          {fullDate(run.createdAt, timeZone)}
-        </time>
-      </p>
     </li>
   );
 }
@@ -261,11 +303,10 @@ export function Timeline({ items, ctx }: { items: TimelineItem[]; ctx: TimelineC
             return <MessageCard key={item.id} message={item} flags={flags.get(item.id) ?? {}} timeZone={ctx.timeZone} />;
           case "event":
             if (item.type === "ai_step" && typeof item.meta.runId === "string" && runIds.has(item.meta.runId)) return null;
+            if (item.type === "workflow_ran") return <WorkflowRunItem key={item.id} event={item} isAdmin={ctx.isAdmin} timeZone={ctx.timeZone} />;
             return <EventRow key={item.id} event={item} ctx={ctx} />;
           case "ai_run":
             return <AiRunRow key={item.id} run={item} />;
-          case "workflow_run":
-            return <WorkflowRow key={item.id} run={item} timeZone={ctx.timeZone} />;
         }
       })}
     </ol>

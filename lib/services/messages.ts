@@ -15,6 +15,7 @@ import { getEmailAdapter } from "@/lib/adapters/email";
 import type { EmailAddress, OutboundEmail } from "@/lib/adapters/email/types";
 import { getDb, type Db } from "@/lib/db/client";
 import { jobs, mailboxes, messages, tickets, users } from "@/lib/db/schema";
+import { autoSubmittedFor } from "@/lib/email/auto-reply";
 import { domainOf, normalizeAddress, stripPlusTag } from "@/lib/email/headers";
 import { withSubjectToken } from "@/lib/email/threading";
 import { getSettings } from "@/lib/settings";
@@ -166,6 +167,7 @@ export async function deliverOutboundMessage(messageId: string, db: Db = getDb()
     messageId: message.emailMessageId,
     inReplyTo: thread.inReplyTo,
     references: thread.references,
+    autoSubmitted: autoSubmittedFor(message.authorType),
   };
   await getEmailAdapter().send(email);
 }

@@ -46,6 +46,11 @@ function makeFake(opts: {
     setState: async (_id, s) => {
       state.aiState = s;
     },
+    databaseNow: async () => new Date(),
+    release: async (_id, s) => {
+      state.aiState = s;
+    },
+    currentTriage: async () => ({ category: state.fields.category ?? null, priority: state.fields.priority ?? "normal" }),
     markSkipped: async () => {
       state.skipped = true;
     },

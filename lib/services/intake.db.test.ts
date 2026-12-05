@@ -106,7 +106,7 @@ describe("email intake", () => {
 
     // Intake's own events (the AI pipeline may add ai_step events after these).
     const types = (await eventsFor(result.ticketId)).map((e) => e.type).filter((t) => t !== "ai_step");
-    expect(types).toEqual(["created", "message_added", "message_added"]);
+    expect(types).toEqual(["created", "message_added", "message_added", "sla_applied"]);
 
     const mail = await newMail();
     expect(mail).toHaveLength(1);
@@ -114,6 +114,8 @@ describe("email intake", () => {
     expect(mail[0].cc).toEqual([{ address: "bob@acme-robotics.example", name: "Bob Ito" }]);
     expect(mail[0].subject).toBe(`Re: VPN keeps dropping [#${result.ticketNumber}]`);
     expect(mail[0].from.address).toBe(SUPPORT);
+    // Marked as an automatic reply, so the requester's own autoresponder stays quiet (RFC 3834).
+    expect(mail[0].autoSubmitted).toBe("auto-replied");
 
     // The workflows + AI job ran (stubs today) and is done.
     const [processJob] = await db.select().from(jobs).where(eq(jobs.idempotencyKey, `ticket.process:${result.messageId}`));
@@ -249,6 +251,7 @@ describe("email intake", () => {
       const [notice] = await newMail();
       expect(notice.to[0].address).toBe("kim@acme-robotics.example");
       expect(notice.messageId).toMatch(/^<unseat-n-\d+-[0-9a-f]{32}@acme-robotics\.example>$/);
+      expect(notice.autoSubmitted).toBe("auto-generated");
       const [row] = await db.select().from(notifications).where(eq(notifications.emailMessageId, notice.messageId));
       expect(row.sentAt).not.toBeNull();
       // The token is stored on its own for the equality lookup, and the

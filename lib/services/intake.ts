@@ -25,6 +25,7 @@ import { z } from "zod";
 import { getBlobStore } from "@/lib/adapters/blob";
 import type { InboundEmail } from "@/lib/adapters/email/types";
 import { runAiPipeline } from "@/lib/ai/pipeline";
+import { AI_STEP_JOB } from "@/lib/ai/step-job";
 import type { Actor } from "@/lib/auth/actor";
 import { assertCan } from "@/lib/auth/can";
 import { getDb, type Db } from "@/lib/db/client";
@@ -37,10 +38,11 @@ import { stripQuotedText } from "@/lib/email/quotes";
 import { htmlToText, sanitizeEmailHtml } from "@/lib/email/sanitize";
 import { decideThread } from "@/lib/email/threading";
 import { writeTicketEvent } from "@/lib/events/write-ticket-event";
-import { runWorkflows } from "@/lib/workflows/engine";
+import { runWorkflowJob, runWorkflows, WORKFLOW_RUN_JOB } from "@/lib/workflows/engine";
 import { deliverOutboundMessage, EMAIL_SEND_JOB, getSupportSender, isOwnAddress, queueEmailSend, type Tx } from "./messages";
 import { deliverNotification, NOTIFICATION_SEND_JOB, queueAgentNotification } from "./notifications";
 import { parseInput } from "./shared";
+import { syncSla } from "./sla-engine";
 
 // ---------------------------------------------------------------------------
 // Input and result
@@ -494,6 +496,10 @@ export async function receiveEmail(actor: Actor, input: InboundEmail): Promise<I
         jobIds.push(job.id);
       }
 
+      // New ticket: due dates. Requester reply: resume or reopen. Verified
+      // agent reply: first response met. All in this transaction.
+      await syncSla(tx, actor, ticketId);
+
       return { status: "stored", ticketId, ticketNumber, messageId: messageDbId, createdTicket, agentReply, jobIds } as const;
     });
   } catch (err) {
@@ -586,7 +592,21 @@ async function queueAutoAck(
 export const TICKET_PROCESS_JOB = "ticket.process";
 
 /** Job types this file knows how to run. The sweep hands these to runInboxJob. */
-export const INBOX_JOB_TYPES = [EMAIL_SEND_JOB, NOTIFICATION_SEND_JOB, TICKET_PROCESS_JOB] as const;
+/** Recomputes SLA due dates after a policy or calendar change (lib/services/sla.ts). */
+export const SLA_RECOMPUTE_JOB = "sla.recompute";
+
+/**
+ * Every job type the runner below claims and runs. Other areas add theirs
+ * here, so claiming, retries and status live in one place.
+ */
+export const INBOX_JOB_TYPES = [
+  EMAIL_SEND_JOB,
+  NOTIFICATION_SEND_JOB,
+  TICKET_PROCESS_JOB,
+  SLA_RECOMPUTE_JOB,
+  WORKFLOW_RUN_JOB,
+  AI_STEP_JOB,
+] as const;
 
 /** Give up after this many failed attempts; the job is marked "failed" for an admin to see. */
 const MAX_ATTEMPTS = 8;
@@ -605,13 +625,25 @@ const TicketProcessPayload = z.object({
 /** Workflows for the trigger, then the AI pipeline, then workflows for fields the AI changed. */
 async function processTicket(payload: unknown): Promise<JobOutcome> {
   const { ticketId, messageId, trigger } = TicketProcessPayload.parse(payload);
-  await runWorkflows({ ticketId, trigger, depth: 0 });
+  // eventKey: the inbound message, so a retried job never runs a rule twice.
+  await runWorkflows({ ticketId, trigger, depth: 0, eventKey: messageId });
+  // Taken just before the AI runs, so the engine can read what the AI
+  // changed from ticket_events. From the database clock, like the events
+  // themselves (D80): app/database clock drift could otherwise hide the AI's
+  // own changes from the field.changed run.
+  const since = await databaseNow();
   const ai = await runAiPipeline({ ticketId, messageId, trigger });
   if (ai.status === "busy") return "busy";
   if (ai.changedFields.length > 0) {
-    await runWorkflows({ ticketId, trigger: "field.changed", depth: 1 });
+    await runWorkflows({ ticketId, trigger: "field.changed", depth: 1, eventKey: `${messageId}:ai`, since });
   }
   return "done";
+}
+
+/** The database's current time (clock_timestamp(), not the transaction start). */
+async function databaseNow(): Promise<Date> {
+  const rows = await getDb().execute<{ now: string | Date }>(sql`select clock_timestamp() as now`);
+  return new Date(rows[0].now);
 }
 
 async function runHandler(type: string, payload: unknown): Promise<JobOutcome> {
@@ -625,6 +657,20 @@ async function runHandler(type: string, payload: unknown): Promise<JobOutcome> {
       return "done";
     case TICKET_PROCESS_JOB:
       return processTicket(payload);
+    case SLA_RECOMPUTE_JOB: {
+      // Loaded on demand: the SLA service imports this file for its job runner.
+      const { runSlaRecomputeJob } = await import("./sla");
+      return runSlaRecomputeJob(payload);
+    }
+    case WORKFLOW_RUN_JOB:
+      // Queued by tickets.update when a person, API key or MCP client edits a ticket.
+      await runWorkflowJob(payload);
+      return "done";
+    case AI_STEP_JOB: {
+      // An AI step a workflow asked for. "busy" while the ticket is held: retried without counting an attempt.
+      const { runAiStepJob } = await import("@/lib/ai/step-job");
+      return runAiStepJob(payload);
+    }
     default:
       throw new Error(`Unknown job type: ${type}`);
   }

@@ -15,7 +15,7 @@ import { Resend } from "resend";
 import { normalizeAddress, normalizeMessageId, parseAddressList, parseMessageIdList } from "@/lib/email/headers";
 import { parseEml } from "@/lib/email/parse-eml";
 import { EmailNotConfigured, IgnoredWebhookEvent, InvalidWebhook } from "./errors";
-import { formatAddress, threadingHeaders } from "./format";
+import { formatAddress, outboundHeaders } from "./format";
 import type { EmailAdapter, InboundAttachment, InboundEmail } from "./types";
 
 type Verdict = "pass" | "fail" | "none" | undefined;
@@ -64,7 +64,7 @@ export function createResendEmailAdapter(apiKey = process.env.RESEND_API_KEY): E
         subject: msg.subject,
         text: msg.text,
         html: msg.html,
-        headers: threadingHeaders(msg),
+        headers: outboundHeaders(msg),
       },
       // Our Message-ID is unique per email, so a retried send isn't delivered twice.
       { idempotencyKey: msg.messageId });
