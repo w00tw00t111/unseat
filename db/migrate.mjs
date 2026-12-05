@@ -30,8 +30,13 @@ if (process.env.VERCEL && process.env.VERCEL_ENV !== "production") {
 }
 
 // Neon's pooled URL goes through PgBouncer, which can't hold the session-level
-// advisory lock. Prefer the direct (unpooled) URL when it exists.
-const url = process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL;
+// advisory lock, so Vercel builds use the direct (unpooled) URL. Everywhere
+// else DATABASE_URL wins: a local run that points DATABASE_URL at a dev
+// database must never be redirected to a cloud database by a leftover
+// DATABASE_URL_UNPOOLED from a pulled env file.
+const url = process.env.VERCEL
+  ? process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL
+  : process.env.DATABASE_URL || process.env.DATABASE_URL_UNPOOLED;
 if (!url) {
   // Rule 11: a missing database must not break the build. The app starts and
   // the status page explains what to connect.

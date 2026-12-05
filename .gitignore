@@ -34,3 +34,4 @@ research/
 # Private working notes. Public docs (self-hosting, reporting views,
 # deploy guide, decisions, screenshots) live in docs/ and are committed.
 docs/private/
+/.vitest/
