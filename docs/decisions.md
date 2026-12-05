@@ -74,3 +74,6 @@ Format: **ID — Decision.** Why.
 - **D49 — Triage also writes the knowledge base search query.** This saves one AI call per ticket.
 - **D50 — AI prices start with only verified figures.** Models without a confirmed price show token counts until an admin enters one in Settings > AI.
 - **D51 — Every signed-in page lives under `app/(app)/`,** so it shares one shell and one sign-in check. Settings pages sit inside it with their own sub-navigation.
+- **D52 — AI step outputs use nullable fields and `{key, value}` string pairs.** Strict structured-output modes require every field to be present. The code then converts each custom value to its field's type and checks it against the field definition. The AI never fills user-reference fields.
+- **D53 — Our own small markdown renderer for KB articles (Rule 13).** It escapes all HTML first and allows only http(s), mailto and same-site links. Tests cover script-injection cases.
+- **D54 — KB search falls back from all-words to any-word matching.** `websearch_to_tsquery` needs every word to match, and long plain-language questions rarely do. If it finds nothing, the query is retried matching any of its words, still ranked by `ts_rank`.
