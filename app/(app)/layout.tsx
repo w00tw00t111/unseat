@@ -24,42 +24,46 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
 
   return (
     <div className="flex min-h-full flex-1 flex-col md:flex-row">
-      <aside className="flex shrink-0 flex-col border-b bg-card md:sticky md:top-0 md:h-dvh md:w-56 md:border-r md:border-b-0">
-        <div className="flex h-14 items-center justify-between gap-2 px-4 md:px-3">
-          <Link
-            href="/tickets"
-            className="rounded-md text-[0.95rem] font-semibold tracking-tight outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            Unseat
-          </Link>
-          <div className="flex items-center gap-1 md:hidden">
+      {/* The column carries the background and border and stretches to the
+          page's full height; the nav inside stays pinned while the page scrolls. */}
+      <div className="shrink-0 border-b bg-card md:w-56 md:border-r md:border-b-0">
+        <aside className="flex flex-col md:sticky md:top-0 md:h-dvh">
+          <div className="flex h-14 items-center justify-between gap-2 px-4 md:px-3">
             <Link
-              href="/account"
-              aria-label="Your account"
-              className="press grid size-11 place-items-center rounded-lg text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              href="/tickets"
+              className="rounded-md text-[0.95rem] font-semibold tracking-tight outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <CircleUser aria-hidden className="size-4" />
+              Unseat
             </Link>
-            <SignOutButton />
+            <div className="flex items-center gap-1 md:hidden">
+              <Link
+                href="/account"
+                aria-label="Your account"
+                className="press grid size-11 place-items-center rounded-lg text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <CircleUser aria-hidden className="size-4" />
+              </Link>
+              <SignOutButton />
+            </div>
           </div>
-        </div>
 
-        <NavLinks isAdmin={isAdmin} className="overflow-x-auto px-2 pb-2 md:flex-1 md:pb-0" />
+          <NavLinks isAdmin={isAdmin} className="overflow-x-auto px-2 pb-2 md:flex-1 md:pb-0" />
 
-        <div className="hidden border-t p-3 md:block">
-          <div className="flex items-center gap-2">
-            <Link
-              href="/account"
-              className="press min-w-0 flex-1 rounded-lg px-1.5 py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)_and_(pointer:fine)]:hover:bg-secondary"
-            >
-              <span className="block truncate text-[0.82rem] font-medium">{user.name}</span>
-              <span className="block truncate text-[0.72rem] capitalize text-muted-foreground">{user.role}</span>
-            </Link>
-            <SignOutButton />
+          <div className="hidden border-t p-3 md:block">
+            <div className="flex items-center gap-2">
+              <Link
+                href="/account"
+                className="press min-w-0 flex-1 rounded-lg px-1.5 py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)_and_(pointer:fine)]:hover:bg-secondary"
+              >
+                <span className="block truncate text-[0.82rem] font-medium">{user.name}</span>
+                <span className="block truncate text-[0.72rem] capitalize text-muted-foreground">{user.role}</span>
+              </Link>
+              <SignOutButton />
+            </div>
+            <ThemeSwitcher className="mt-2.5" />
           </div>
-          <ThemeSwitcher className="mt-2.5" />
-        </div>
-      </aside>
+        </aside>
+      </div>
 
       <div className="flex min-w-0 flex-1 flex-col">
         {isAdmin && !status.appSecret && (

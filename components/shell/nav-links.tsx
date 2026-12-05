@@ -2,7 +2,7 @@
 
 // The main navigation. Client-side only to know which link is current.
 
-import { BookOpen, Inbox, Settings } from "lucide-react";
+import { BookOpen, ChartColumn, Inbox, Settings } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 const LINKS = [
   { href: "/tickets", match: "/tickets", label: "Tickets", Icon: Inbox, adminOnly: false },
   { href: "/kb", match: "/kb", label: "Knowledge base", Icon: BookOpen, adminOnly: false },
+  { href: "/reports", match: "/reports", label: "Reports", Icon: ChartColumn, adminOnly: false },
   // Links straight to the first settings page; any /settings/* page counts as current.
   { href: "/settings/general", match: "/settings", label: "Settings", Icon: Settings, adminOnly: true },
 ] as const;

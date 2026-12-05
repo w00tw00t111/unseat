@@ -5,14 +5,14 @@
 
 import { NextResponse, type NextRequest } from "next/server";
 import { checkHelpArticle } from "@/app/help/proxy-check";
-import { checkSignedInArea } from "@/lib/auth/proxy-check";
+import { checkHome, checkSignedInArea } from "@/lib/auth/proxy-check";
 
 export async function proxy(request: NextRequest) {
-  return checkSignedInArea(request) ?? (await checkHelpArticle(request)) ?? NextResponse.next();
+  return (await checkHome(request)) ?? checkSignedInArea(request) ?? (await checkHelpArticle(request)) ?? NextResponse.next();
 }
 
-// Only these paths reach the proxy. /, /login, /setup, /api/* and static
+// Only these paths reach the proxy. /login, /setup, /api/* and static
 // files never do.
 export const config = {
-  matcher: ["/help/:id", "/tickets/:path*", "/kb/:path*", "/settings/:path*", "/account/:path*"],
+  matcher: ["/", "/help/:id", "/tickets/:path*", "/kb/:path*", "/reports/:path*", "/settings/:path*", "/account/:path*"],
 };
