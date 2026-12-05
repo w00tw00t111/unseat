@@ -19,6 +19,7 @@ export type FilterValues = {
   status: string;
   priority: string;
   assignee: string;
+  sla: string;
   custom: Record<string, string>;
 };
 
@@ -34,7 +35,7 @@ export function TicketFilters({
   const form = useRef<HTMLFormElement>(null);
   const submit = () => form.current?.requestSubmit();
   const active =
-    values.q || values.status || values.priority || values.assignee || Object.values(values.custom).some(Boolean);
+    values.q || values.status || values.priority || values.assignee || values.sla || Object.values(values.custom).some(Boolean);
 
   const select = "w-full sm:w-auto sm:min-w-32";
 
@@ -74,6 +75,13 @@ export function TicketFilters({
           {assignees.map((a) => (
             <option key={a.id} value={a.id}>{a.name}</option>
           ))}
+        </Select>
+
+        <label className="sr-only" htmlFor="filter-sla">SLA</label>
+        <Select id="filter-sla" name="sla" defaultValue={values.sla} onChange={submit} className={select}>
+          <option value="">Any SLA</option>
+          <option value="soon">Breaching soon</option>
+          <option value="breached">Breached</option>
         </Select>
 
         {/* Rule 7: every dropdown custom field is a filter too. */}

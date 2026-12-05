@@ -1,5 +1,5 @@
 // /tickets: the inbox. Saved views across the top, filters below, newest first.
-// All state is in the URL (view, q, status, priority, assignee, cf.<key>,
+// All state is in the URL (view, q, status, priority, assignee, sla, cf.<key>,
 // cursor), so every view can be bookmarked or shared.
 
 import type { Metadata } from "next";
@@ -42,6 +42,7 @@ export default async function TicketsPage({ searchParams }: PageProps<"/tickets"
   const status = one(params.status);
   const priority = one(params.priority);
   const assignee = one(params.assignee);
+  const sla = (tickets.SLA_FILTERS as readonly string[]).includes(one(params.sla)) ? one(params.sla) : "";
   const q = one(params.q).slice(0, 200);
   const cursor = one(params.cursor) || undefined;
 
@@ -73,12 +74,13 @@ export default async function TicketsPage({ searchParams }: PageProps<"/tickets"
     priority: (TICKET_PRIORITIES as readonly string[]).includes(priority) ? [priority as (typeof TICKET_PRIORITIES)[number]] : undefined,
     assigneeId: assignee === "none" ? null : assignees.some((a) => a.id === assignee) ? assignee : undefined,
     search: q || undefined,
+    sla: (sla || undefined) as (typeof tickets.SLA_FILTERS)[number] | undefined,
     custom: Object.keys(custom).length ? custom : undefined,
     cursor,
     limit: 50,
   });
 
-  const values: FilterValues = { view, q, status, priority, assignee, custom };
+  const values: FilterValues = { view, q, status, priority, assignee, sla, custom };
   const keep = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (key !== "cursor" && typeof value === "string" && value) keep.set(key, value);

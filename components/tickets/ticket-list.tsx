@@ -8,6 +8,7 @@ import type { TicketDto } from "@/lib/services/tickets";
 import { cn } from "@/lib/utils";
 import { AiBadge, PriorityChip, StatusChip } from "./chips";
 import { fullDate, timeAgo } from "./format";
+import { SlaCell } from "./sla-chip";
 
 export function TicketList({ tickets, now, timeZone, emptyText }: { tickets: TicketDto[]; now: number; timeZone: string; emptyText: string }) {
   if (tickets.length === 0) {
@@ -28,7 +29,7 @@ export function TicketList({ tickets, now, timeZone, emptyText }: { tickets: Tic
             href={`/tickets/${ticket.number}`}
             className={cn(
               "grid min-h-14 grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 px-4 py-2.5 outline-none focus-visible:bg-secondary focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-              "sm:grid-cols-[3.5rem_minmax(0,1fr)_6rem_5.5rem_8rem_3.5rem] sm:gap-y-0",
+              "sm:grid-cols-[3.5rem_minmax(0,1fr)_6rem_5.5rem_6rem_8rem_3.5rem] sm:gap-y-0",
               "transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-secondary/60",
             )}
           >
@@ -54,9 +55,18 @@ export function TicketList({ tickets, now, timeZone, emptyText }: { tickets: Tic
             <span className="order-3 flex items-center gap-1.5 justify-self-end sm:order-none sm:justify-self-start">
               <StatusChip status={ticket.status} />
               <PriorityChip priority={ticket.priority} className="sm:hidden" />
+              {/* Phones only show the SLA when it needs attention. */}
+              {(ticket.sla.tone === "warning" || (ticket.sla.tone === "breached" && ticket.sla.next)) && (
+                <span className="text-[0.75rem] sm:hidden">
+                  <SlaCell sla={ticket.sla} timeZone={timeZone} />
+                </span>
+              )}
             </span>
             <span className="hidden sm:block">
               <PriorityChip priority={ticket.priority} />
+            </span>
+            <span className="hidden text-[0.8rem] sm:block">
+              <SlaCell sla={ticket.sla} timeZone={timeZone} />
             </span>
             <span className="hidden truncate text-[0.82rem] text-muted-foreground sm:block">
               {ticket.assignee?.name ?? "Unassigned"}

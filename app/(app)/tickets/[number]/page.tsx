@@ -10,6 +10,7 @@ import { connection } from "next/server";
 import { AiBadge, Chip, PriorityChip, StatusChip } from "@/components/tickets/chips";
 import { fullDate } from "@/components/tickets/format";
 import { ReplyBox } from "@/components/tickets/reply-box";
+import { SlaChip } from "@/components/tickets/sla-chip";
 import { ResolveButton } from "@/components/tickets/resolve-button";
 import { TicketShortcuts } from "@/components/tickets/shortcuts";
 import { ThreadSummary } from "@/components/tickets/thread-summary";
@@ -91,6 +92,7 @@ export default async function TicketPage({ params }: PageProps<"/tickets/[number
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
             <StatusChip status={ticket.status} />
             <PriorityChip priority={ticket.priority} />
+            <SlaChip sla={ticket.sla} timeZone={timeZone} policyName={ticket.slaPolicyName} />
             {ticket.resolvedBy === "ai" && <AiBadge label="AI resolved" />}
             {ticket.category && <Chip>{ticket.category}</Chip>}
             {customChips.map(({ field, text }) => (
@@ -110,7 +112,7 @@ export default async function TicketPage({ params }: PageProps<"/tickets/[number
 
       <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="min-w-0">
-          <Timeline items={items} ctx={{ fields, people, requesterName: ticket.requester.name, timeZone }} />
+          <Timeline items={items} ctx={{ fields, people, requesterName: ticket.requester.name, timeZone, isAdmin: user.role === "admin" }} />
           <div className="mt-3">
             <ReplyBox
               number={ticket.number}

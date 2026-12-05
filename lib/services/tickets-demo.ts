@@ -12,6 +12,7 @@ import { assertCan } from "@/lib/auth/can";
 import { getDb } from "@/lib/db/client";
 import { fieldDefinitions, messages, ticketEvents, tickets, users } from "@/lib/db/schema";
 import { writeTicketEvent } from "@/lib/events/write-ticket-event";
+import { syncSla } from "./sla-engine";
 
 type DemoTicket = {
   from: { email: string; name: string };
@@ -228,6 +229,8 @@ export async function seedDemoTickets(actor: Actor): Promise<{ created: number }
           createdAt: later,
         });
       }
+      // SLA as if it had been applied when the ticket arrived.
+      await syncSla(tx, actor, ticket.id, { now: later });
     }
     return { created: DEMO.length };
   });

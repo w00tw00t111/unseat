@@ -2,10 +2,20 @@
 //
 // Retries pending jobs, writes SLA warnings and breaches, and sends
 // escalations. It must be idempotent: calling it twice in a row is safe.
-// SLA warnings, breaches and escalations arrive in Step 11.
 
 import { checkCronAuth } from "@/lib/internal/cron-auth";
 import { runDueJobs } from "@/lib/services/jobs";
+import { sweepSla } from "@/lib/services/sla";
+
+/** Runs one part of the sweep; a failure is reported without stopping the other parts. */
+async function attempt<T>(name: string, work: () => Promise<T>): Promise<T | { error: string }> {
+  try {
+    return await work();
+  } catch (error) {
+    console.error(`[sweep] ${name} failed`, error);
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
 
 async function handle(request: Request) {
   const auth = checkCronAuth(request);
@@ -19,8 +29,15 @@ async function handle(request: Request) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const jobs = await runDueJobs();
-  return Response.json({ ok: true, ran: ["jobs"], jobs }, { headers: { "Cache-Control": "no-store" } });
+  // SLA first: warnings and breaches are time-sensitive, and the escalation
+  // emails they queue are sent right away. Then retry whatever is still pending.
+  const sla = await attempt("sla", () => sweepSla());
+  const jobs = await attempt("jobs", () => runDueJobs());
+  const ok = !("error" in sla) && !("error" in jobs);
+  return Response.json(
+    { ok, ran: ["sla", "jobs"], sla, jobs },
+    { status: ok ? 200 : 500, headers: { "Cache-Control": "no-store" } },
+  );
 }
 
 // Vercel Schedules send POST by default; GET is handy for manual curl tests.

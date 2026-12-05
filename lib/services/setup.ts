@@ -37,7 +37,7 @@ export const CompleteSetupInput = z.object({
   setupToken: z.string().optional(),
 });
 
-export type DemoSeedResult = Record<"fields" | "articles" | "tickets", "seeded" | "skipped" | "failed">;
+export type DemoSeedResult = Record<"fields" | "articles" | "tickets" | "history" | "workflows", "seeded" | "skipped" | "failed">;
 
 export type SetupResult = { adminId: string; demo: DemoSeedResult | null };
 
@@ -154,11 +154,15 @@ async function runSeed(
   }
 }
 
-/** Fictional demo data for "Acme Robotics". Order matters: tickets use the fields. */
+/** Fictional demo data for "Acme Robotics". Order matters: tickets use the fields, the workflow runs on the tickets. */
 export async function seedDemoData(actor: Actor = systemActor()): Promise<DemoSeedResult> {
   return {
     fields: await runSeed(() => import("./fields"), "seedDemoFields", actor),
     articles: await runSeed(() => import("./kb"), "seedDemoArticles", actor),
     tickets: await runSeed(() => import("./tickets"), "seedDemoTickets", actor),
+    // A few weeks of backdated tickets so the reports have something to show.
+    history: await runSeed(() => import("./reports-demo"), "seedDemoHistory", actor),
+    // Last: the sample rule runs once over the sample tickets.
+    workflows: await runSeed(() => import("./workflows"), "seedDemoWorkflows", actor),
   };
 }
