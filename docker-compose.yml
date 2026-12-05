@@ -33,6 +33,7 @@ services:
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       RESEND_WEBHOOK_SECRET: ${RESEND_WEBHOOK_SECRET:-}
       SETUP_TOKEN: ${SETUP_TOKEN:-}
+      STRICT_SECRETS: ${STRICT_SECRETS:-}
     volumes:
       - appdata:/app/.data
     depends_on:

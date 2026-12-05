@@ -6,19 +6,23 @@ const nothing: SystemStatus = {
   database: "not_configured",
   adminExists: false,
   email: false,
+  emailDriver: "none",
   inboundWebhook: false,
   blob: false,
   cronSecret: false,
   appSecret: false,
+  ai: false,
+  setupTokenRequired: false,
 };
 
 describe("toStatusChecks", () => {
-  it("lists all six integrations in a stable order", () => {
+  it("lists all seven integrations in a stable order", () => {
     expect(toStatusChecks(nothing).map((c) => c.id)).toEqual([
       "database",
       "email",
       "inbound",
       "blob",
+      "ai",
       "cron",
       "app-secret",
     ]);
@@ -42,10 +46,13 @@ describe("toStatusChecks", () => {
       database: "ready",
       adminExists: false,
       email: true,
+      emailDriver: "resend",
       inboundWebhook: true,
       blob: true,
       cronSecret: true,
       appSecret: true,
+      ai: true,
+      setupTokenRequired: false,
     };
     expect(toStatusChecks(all).every((c) => c.state === "ready")).toBe(true);
   });

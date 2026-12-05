@@ -37,9 +37,12 @@ export function toStatusChecks(status: SystemStatus): StatusCheck[] {
       name: "Outbound email",
       detail: "RESEND_API_KEY",
       state: status.email ? "ready" : "missing",
-      hint: status.email
-        ? "Replies go out through Resend."
-        : "Add the Resend integration or set RESEND_API_KEY. Until then, replies can't be sent.",
+      hint:
+        status.emailDriver === "resend"
+          ? "Replies and sign-in links go out through Resend."
+          : status.emailDriver === "capture"
+            ? "Dev mode: outgoing mail is saved to .data/outbox instead of being sent. Set RESEND_API_KEY to send."
+            : "Add the Resend integration or set RESEND_API_KEY. Until then, replies and sign-in links can't be sent.",
     },
     {
       id: "inbound",
@@ -58,6 +61,15 @@ export function toStatusChecks(status: SystemStatus): StatusCheck[] {
       hint: status.blob
         ? "Attachments and original emails are stored."
         : "Add a Vercel Blob store (or BLOB_DRIVER=local in Docker). Without it, attachments are skipped.",
+    },
+    {
+      id: "ai",
+      name: "AI provider",
+      detail: "Settings → AI",
+      state: status.ai ? "ready" : "missing",
+      hint: status.ai
+        ? "An AI key is saved, encrypted. Tickets are triaged and drafts written."
+        : "Add an OpenAI or Anthropic key in Settings → AI. Until then, tickets wait for a person.",
     },
     {
       id: "cron",
