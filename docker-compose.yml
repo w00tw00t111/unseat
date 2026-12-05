@@ -1,0 +1,44 @@
+# Run Unseat locally or on a small server: `docker compose up`, then open
+# http://localhost:3000 and finish /setup.
+#
+# Inbound email needs a public URL for the Resend webhook (use Cloudflare
+# Tunnel or ngrok at home). Without one, use /api/dev/inbound for demos.
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: unseat
+      POSTGRES_PASSWORD: unseat
+      POSTGRES_DB: unseat
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U unseat"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgres://unseat:unseat@db:5432/unseat
+      BLOB_DRIVER: local
+      APP_URL: http://localhost:3000
+      # Optional. Copy values from .env.example as you need them:
+      APP_SECRET: ${APP_SECRET:-}
+      CRON_SECRET: ${CRON_SECRET:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_WEBHOOK_SECRET: ${RESEND_WEBHOOK_SECRET:-}
+      SETUP_TOKEN: ${SETUP_TOKEN:-}
+    volumes:
+      - appdata:/app/.data
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  appdata:

@@ -1,0 +1,83 @@
+// Settings, the admin audit log, custom field definitions, mailboxes and
+// app-level rate limit counters.
+
+import { sql } from "drizzle-orm";
+import { boolean, check, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { id, timestamps } from "./columns";
+import { ADMIN_EVENT_ENTITIES, EVENT_ACTOR_TYPES, FIELD_ENTITIES, FIELD_TYPES } from "./enums";
+
+// Rule 3: settings live in the database, not in NEXT_PUBLIC_* env vars, so one
+// Docker image serves any install. Read and write them through lib/settings.
+export const settings = pgTable("settings", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").notNull(),
+  ...timestamps(),
+});
+
+// Append-only audit of admin changes. Secrets are never written here, only a
+// "changed" marker.
+export const adminEvents = pgTable(
+  "admin_events",
+  {
+    id: id(),
+    type: text("type").notNull(),
+    actorType: text("actor_type", { enum: EVENT_ACTOR_TYPES }).notNull(),
+    actorId: text("actor_id"),
+    entity: text("entity", { enum: ADMIN_EVENT_ENTITIES }).notNull(),
+    entityId: text("entity_id"),
+    oldValue: jsonb("old_value"),
+    newValue: jsonb("new_value"),
+    meta: jsonb("meta").$type<Record<string, unknown>>().notNull().default({}),
+    ...timestamps(),
+  },
+  (t) => [index("admin_events_created_at_idx").on(t.createdAt)],
+);
+
+export type FieldOption = { value: string; label: string };
+
+// Custom field definitions. Archive, never hard-delete: old tickets and
+// reports still need to read archived fields.
+export const fieldDefinitions = pgTable(
+  "field_definitions",
+  {
+    id: id(),
+    entity: text("entity", { enum: FIELD_ENTITIES }).notNull().default("ticket"),
+    // Immutable slug generated from the label at creation; used in custom jsonb.
+    key: text("key").notNull(),
+    label: text("label").notNull(),
+    // Shown in the UI as "Helps the AI fill this field".
+    description: text("description"),
+    type: text("type", { enum: FIELD_TYPES }).notNull(),
+    options: jsonb("options").$type<FieldOption[]>().notNull().default([]),
+    requiredForAgents: boolean("required_for_agents").notNull().default(false),
+    requiredToResolve: boolean("required_to_resolve").notNull().default(false),
+    visibleToRequester: boolean("visible_to_requester").notNull().default(false),
+    editableByRequester: boolean("editable_by_requester").notNull().default(false),
+    aiFillable: boolean("ai_fillable").notNull().default(false),
+    position: integer("position").notNull().default(0),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    uniqueIndex("field_definitions_entity_key_idx").on(t.entity, t.key),
+    check("field_definitions_key_format", sql`${t.key} ~ '^[a-z][a-z0-9_]*$'`),
+  ],
+);
+
+// Support addresses. One row today; the table exists for multiple mailboxes later.
+export const mailboxes = pgTable("mailboxes", {
+  id: id(),
+  address: text("address").notNull().unique(),
+  displayName: text("display_name"),
+  isDefault: boolean("is_default").notNull().default(false),
+  ...timestamps(),
+});
+
+// Postgres-backed counters (auto-ack per sender per hour, API keys later).
+// In-memory counters don't work on serverless: each instance has its own.
+export const rateLimits = pgTable("rate_limits", {
+  key: text("key").primaryKey(),
+  count: integer("count").notNull().default(0),
+  windowStart: timestamp("window_start", { withTimezone: true }).notNull().defaultNow(),
+  ...timestamps(),
+});

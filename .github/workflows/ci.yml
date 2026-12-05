@@ -1,0 +1,75 @@
+# Runs on every push and pull request. Three jobs:
+#   check  - lint, typecheck, unit tests
+#   db     - tests against a real Postgres 16 (migrations from empty, etc.)
+#   docker - Rule 2: the image must build and reach /setup
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+
+  db:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: unseat
+          POSTGRES_PASSWORD: unseat
+          POSTGRES_DB: unseat
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U unseat"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgres://unseat:unseat@localhost:5432/unseat
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run test:db
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and start the app with Postgres
+        run: docker compose up -d --build
+      - name: Wait for /setup to return 200
+        run: |
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3000/setup || true)
+            if [ "$code" = "200" ]; then echo "/setup is up"; exit 0; fi
+            sleep 2
+          done
+          echo "/setup never returned 200 (last status: $code)"
+          docker compose logs app
+          exit 1
+      - name: Health check reports the database as ready
+        run: curl -sf http://localhost:3000/api/health | grep '"database":"ready"'
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs

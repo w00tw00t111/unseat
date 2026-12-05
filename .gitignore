@@ -1,0 +1,35 @@
+# Dependencies
+/node_modules
+
+# Next.js build output
+/.next/
+/out/
+/build
+next-env.d.ts
+*.tsbuildinfo
+
+# Testing
+/coverage
+/test-results/
+/playwright-report/
+
+# Local runtime data (blob files, captured outbound email)
+/.data/
+
+# Env files hold secrets. Only .env.example is committed.
+.env*
+!.env.example
+
+# Vercel CLI link
+.vercel
+
+# Misc
+.DS_Store
+*.pem
+npm-debug.log*
+
+# Private background research: kept local, never published.
+research/
+# Private working notes. Public docs (self-hosting, reporting views,
+# deploy guide, decisions, screenshots) live in docs/ and are committed.
+docs/private/

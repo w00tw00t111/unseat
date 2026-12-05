@@ -1,0 +1,173 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/* Dark mode follows a `.dark` class on <html>, set before first paint by the
+   inline script in app/layout.tsx (system preference unless the user chose). */
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-mona), system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+  --font-heading: var(--font-mona), system-ui, sans-serif;
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-link: var(--link);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+
+  /* Motion: strong ease-out for anything the user triggers. */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* Palette "cool grey, cobalt": a cool off-white ground with one blue accent,
+   quiet enough for a screen people stare at all day. */
+:root {
+  --background: #eef0f3;
+  --foreground: #0b0c0e;
+  --card: #f8f9fb;
+  --card-foreground: #0b0c0e;
+  --popover: #f8f9fb;
+  --popover-foreground: #0b0c0e;
+  --primary: #1f2de6;
+  --primary-foreground: #ffffff;
+  --secondary: #e2e5ea;
+  --secondary-foreground: #0b0c0e;
+  --muted: #e2e5ea;
+  --muted-foreground: #5d6470;
+  --accent: #e2e5ea;
+  --accent-foreground: #0b0c0e;
+  --destructive: #c4321f;
+  --border: #d6dae1;
+  --input: #cfd4dc;
+  --ring: #1f2de6;
+  --link: #1f2de6;
+  --success: #12703f;
+  --success-soft: #dcefe4;
+  --warning: #8a5300;
+  --warning-soft: #f6ead3;
+  --radius: 0.625rem;
+  color-scheme: light;
+}
+
+.dark {
+  --background: #0b0c0e;
+  --foreground: #eef0f3;
+  --card: #121316;
+  --card-foreground: #eef0f3;
+  --popover: #17181a;
+  --popover-foreground: #eef0f3;
+  --primary: #eef0f3;
+  --primary-foreground: #0b0c0e;
+  --secondary: #17181a;
+  --secondary-foreground: #eef0f3;
+  --muted: #17181a;
+  --muted-foreground: #8e8f92;
+  --accent: #1d1f23;
+  --accent-foreground: #eef0f3;
+  --destructive: #ff7a66;
+  --border: #24262b;
+  --input: #2c2f35;
+  --ring: #5b8cff;
+  --link: #8aaeff;
+  --success: #4fd08a;
+  --success-soft: #10261a;
+  --warning: #f2b14c;
+  --warning-soft: #2a1e0b;
+  color-scheme: dark;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-feature-settings: "ss01", "cv11";
+  }
+  html {
+    @apply font-sans;
+  }
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-heading);
+    font-weight: 500;
+    letter-spacing: -0.02em;
+    font-stretch: 104%;
+  }
+}
+
+/* Press feedback for every button: a small, fast scale so the interface
+   feels like it heard the click. Hover colours only on real pointers. */
+@layer components {
+  .press {
+    transition:
+      transform 160ms var(--ease-out),
+      background-color 150ms ease,
+      color 150ms ease,
+      border-color 150ms ease;
+  }
+  .press:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+}
+
+/* Set for one frame while the theme changes (see theme-switcher.tsx). */
+.theme-switching * {
+  transition: none !important;
+}
+
+/* One restrained entrance per screen: the card rises 8px and fades in once.
+   Rows follow with short, uneven delays so the group reads as one motion. */
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+.enter {
+  animation: enter 320ms var(--ease-out) both;
+}
+.enter-row {
+  animation: enter 260ms var(--ease-out) both;
+  animation-delay: calc(80ms + var(--i, 0) * 38ms);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @keyframes enter-fade {
+    from {
+      opacity: 0;
+    }
+  }
+  .enter,
+  .enter-row {
+    animation-name: enter-fade;
+  }
+  .press:active:not(:disabled) {
+    transform: none;
+  }
+}

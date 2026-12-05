@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "node db/migrate.mjs && next build",
+  "schedules": {
+    "sweep": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/internal/sweep"
+    }
+  }
+}
