@@ -3,6 +3,7 @@
 // Services call this inside the same transaction as the change itself, so a
 // change and its history are saved together or not at all.
 
+import { sql } from "drizzle-orm";
 import type { Actor } from "@/lib/auth/actor";
 import type { Db } from "@/lib/db/client";
 import { ticketEvents } from "@/lib/db/schema";
@@ -20,6 +21,11 @@ export type TicketEventInput = {
   oldValue?: unknown;
   newValue?: unknown;
   meta?: Record<string, unknown>;
+  /**
+   * When it happened. Leave it out to use the current time. Only demo data
+   * and imports set it, so their history reads in order.
+   */
+  createdAt?: Date;
 };
 
 export async function writeTicketEvent(db: DbOrTx, actor: Actor, event: TicketEventInput): Promise<void> {
@@ -32,5 +38,9 @@ export async function writeTicketEvent(db: DbOrTx, actor: Actor, event: TicketEv
     oldValue: event.oldValue ?? null,
     newValue: event.newValue ?? null,
     meta: event.meta ?? {},
+    // Postgres now() is the same for a whole transaction, so two events
+    // written by one change would tie and sort randomly. clock_timestamp()
+    // moves on within the transaction and keeps them in the order written.
+    createdAt: event.createdAt ?? sql`clock_timestamp()`,
   });
 }

@@ -51,7 +51,12 @@ export type InboundEmail = {
 };
 
 export interface EmailAdapter {
-  send(msg: OutboundEmail): Promise<{ messageId: string }>;
+  /**
+   * Send one email. messageId is ours (the Message-ID header we set);
+   * providerId is the provider's own id for the send, kept for support
+   * lookups (null when the driver has none).
+   */
+  send(msg: OutboundEmail): Promise<{ messageId: string; providerId: string | null }>;
   /** Verify the webhook signature, then fetch body/attachments if needed. */
   parseInbound(req: Request): Promise<InboundEmail>;
 }

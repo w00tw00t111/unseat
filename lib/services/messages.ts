@@ -1,0 +1,171 @@
+// Message service: storing messages and sending replies by email.
+//
+// How an outbound email works (a reply, an acknowledgement, a verified agent
+// email reply):
+//   1. A `messages` row is saved with the Message-ID we will send it under,
+//      plus a `jobs` row ("email.send"), in the same transaction as the rest
+//      of the change. Nothing is lost if the process dies right after.
+//   2. Right after the response, the job runs and sends the email.
+//   3. If sending fails the job stays pending and /api/internal/sweep retries
+//      it (Rule 5). Resend's idempotency key stops a retry from sending twice.
+
+import "server-only";
+import { and, desc, eq } from "drizzle-orm";
+import { getEmailAdapter } from "@/lib/adapters/email";
+import type { EmailAddress, OutboundEmail } from "@/lib/adapters/email/types";
+import { getDb, type Db } from "@/lib/db/client";
+import { jobs, mailboxes, messages, tickets, users } from "@/lib/db/schema";
+import { domainOf, normalizeAddress, stripPlusTag } from "@/lib/email/headers";
+import { withSubjectToken } from "@/lib/email/threading";
+import { getSettings } from "@/lib/settings";
+import { NotFound } from "@/lib/errors";
+
+/** A database handle or an open transaction. */
+export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+export type DbOrTx = Db | Tx;
+
+export const EMAIL_SEND_JOB = "email.send";
+
+export type SupportSender = {
+  address: string;
+  name: string;
+  domain: string;
+  /** Every address that means "us", without plus tags. */
+  allAddresses: string[];
+  /** The domains of those addresses (where "+n-<token>" Reply-To addresses live). */
+  domains: string[];
+};
+
+/**
+ * Is this one of our own addresses? "help+anything@acme.example" counts too:
+ * notification Reply-To addresses use plus tags, and mail to or from them must
+ * never trigger automatic replies (that is how mail loops start).
+ */
+export function isOwnAddress(sender: SupportSender, address: string): boolean {
+  return sender.allAddresses.includes(stripPlusTag(address));
+}
+
+/**
+ * Who our emails come from. Order: the default mailbox row, then the support
+ * address saved in settings, then the SUPPORT_EMAIL env var.
+ */
+export async function getSupportSender(db: DbOrTx = getDb()): Promise<SupportSender> {
+  const boxes = await db.select({ address: mailboxes.address, isDefault: mailboxes.isDefault }).from(mailboxes);
+  const { org, branding } = await getSettings(["org", "branding"], db);
+  const address = normalizeAddress(
+    boxes.find((b) => b.isDefault)?.address ?? org.supportAddress ?? process.env.SUPPORT_EMAIL ?? "support@localhost",
+  );
+  const name = branding.helpdeskName || org.name || "Support";
+  // Every address that means "us". We never send automatic mail to these.
+  const allAddresses = [
+    ...new Set(
+      [address, ...boxes.map((b) => b.address), org.supportAddress, process.env.SUPPORT_EMAIL]
+        .filter((a): a is string => Boolean(a))
+        .map(stripPlusTag),
+    ),
+  ];
+  const domains = [...new Set(allAddresses.map(domainOf).filter(Boolean))];
+  return { address, name, domain: domainOf(address) || "localhost", allAddresses, domains };
+}
+
+/**
+ * Queue an outbound message for sending. Call inside the transaction that
+ * stored it. `idempotencyKey` defaults to one per message; intake passes its
+ * own for emailed agent replies so the same inbound email is never forwarded
+ * twice (the unique key makes a second insert do nothing).
+ */
+export async function queueEmailSend(
+  tx: DbOrTx,
+  input: { messageId: string; ticketId: string; idempotencyKey?: string },
+): Promise<string> {
+  const idempotencyKey = input.idempotencyKey ?? `${EMAIL_SEND_JOB}:${input.messageId}`;
+  const [row] = await tx
+    .insert(jobs)
+    .values({
+      type: EMAIL_SEND_JOB,
+      payload: { messageId: input.messageId, ticketId: input.ticketId },
+      idempotencyKey,
+    })
+    .onConflictDoNothing({ target: jobs.idempotencyKey })
+    .returning({ id: jobs.id });
+  if (row) return row.id;
+  const [existing] = await tx.select({ id: jobs.id }).from(jobs).where(eq(jobs.idempotencyKey, idempotencyKey));
+  return existing.id;
+}
+
+/**
+ * Who gets a public reply: the requester, plus everyone they CC'd on their
+ * latest email (minus our own addresses and the requester themselves).
+ */
+async function replyRecipients(
+  db: DbOrTx,
+  ticketId: string,
+  requester: EmailAddress,
+  sender: SupportSender,
+): Promise<{ cc: EmailAddress[]; inReplyTo?: string; references: string[] }> {
+  const inbound = await db
+    .select({ to: messages.to, cc: messages.cc, emailMessageId: messages.emailMessageId })
+    .from(messages)
+    .where(and(eq(messages.ticketId, ticketId), eq(messages.direction, "in"), eq(messages.visibility, "public")))
+    .orderBy(desc(messages.createdAt))
+    .limit(20);
+
+  const skip = new Set([normalizeAddress(requester.address)]);
+  const cc: EmailAddress[] = [];
+  for (const person of [...(inbound[0]?.to ?? []), ...(inbound[0]?.cc ?? [])]) {
+    const address = normalizeAddress(person.address);
+    if (skip.has(address) || isOwnAddress(sender, address)) continue;
+    skip.add(address);
+    cc.push(person);
+  }
+
+  // References: the requester's earlier Message-IDs, oldest first, so their
+  // mail client threads our reply and their next reply finds this ticket.
+  const references = inbound
+    .map((m) => m.emailMessageId)
+    .filter((id): id is string => Boolean(id))
+    .reverse();
+  return { cc, inReplyTo: references[references.length - 1], references };
+}
+
+/** Send one stored outbound message. Safe to call twice (idempotent at Resend). */
+export async function deliverOutboundMessage(messageId: string, db: Db = getDb()): Promise<void> {
+  const [row] = await db
+    .select({
+      message: messages,
+      ticketNumber: tickets.number,
+      subject: tickets.subject,
+      requesterEmail: users.email,
+      requesterName: users.name,
+    })
+    .from(messages)
+    .innerJoin(tickets, eq(tickets.id, messages.ticketId))
+    .innerJoin(users, eq(users.id, tickets.requesterId))
+    .where(eq(messages.id, messageId));
+  if (!row) throw new NotFound(`Message ${messageId} not found`);
+  const { message } = row;
+
+  // Internal notes and inbound mail are never emailed (prod Section 9).
+  if (message.direction !== "out" || message.visibility !== "public" || !message.emailMessageId) return;
+
+  const sender = await getSupportSender(db);
+  const requester = { address: row.requesterEmail, name: row.requesterName };
+  // Never send automatic mail to ourselves: that is how mail loops start.
+  if (isOwnAddress(sender, requester.address)) return;
+
+  const thread = await replyRecipients(db, message.ticketId, requester, sender);
+  const subject = row.subject.toLowerCase().startsWith("re:") ? row.subject : `Re: ${row.subject}`;
+
+  const email: OutboundEmail = {
+    from: { address: sender.address, name: sender.name },
+    to: [requester],
+    cc: thread.cc,
+    replyTo: { address: sender.address, name: sender.name },
+    subject: withSubjectToken(subject, row.ticketNumber),
+    text: message.bodyText,
+    messageId: message.emailMessageId,
+    inReplyTo: thread.inReplyTo,
+    references: thread.references,
+  };
+  await getEmailAdapter().send(email);
+}

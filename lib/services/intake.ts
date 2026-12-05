@@ -1,0 +1,721 @@
+// Email intake: turn one inbound email into a ticket or a reply.
+//
+// Both the Resend webhook and /api/dev/inbound call receiveEmail(), so local
+// tests run exactly the code production runs. The steps follow the product
+// spec (Section 7 "Request flow for a new email" and Section 9):
+//
+//   1. Drop mail that must never create a ticket: from our own address
+//      (loops) or written by a machine (out-of-office, bounces, bulk).
+//   2. Dedupe on Message-ID (providers retry webhooks).
+//   3. Work out the ticket: reply headers, then the [#123] subject token,
+//      then a new ticket.
+//   4. Work out who wrote it: the requester, or an agent replying to a
+//      notification (verified by the token in the notification's Message-ID).
+//   5. Save files to blob storage, then save the message, attachments,
+//      ticket_events and follow-up jobs in ONE transaction.
+//
+// The route answers 200 right after this. Follow-up work (acknowledgement
+// email, agent notifications, workflows, AI) runs from `jobs` rows, first in
+// the same request via after(), and again from the sweep if anything failed.
+
+import "server-only";
+import { createHash, randomUUID } from "node:crypto";
+import { and, eq, inArray, lt, lte, or, sql } from "drizzle-orm";
+import { z } from "zod";
+import { getBlobStore } from "@/lib/adapters/blob";
+import type { InboundEmail } from "@/lib/adapters/email/types";
+import { runAiPipeline } from "@/lib/ai/pipeline";
+import type { Actor } from "@/lib/auth/actor";
+import { assertCan } from "@/lib/auth/can";
+import { getDb, type Db } from "@/lib/db/client";
+import { attachments, jobs, messages, notifications, rateLimits, tickets, users } from "@/lib/db/schema";
+import { checkAgentReply, type AgentReplyCheck } from "@/lib/email/agent-reply";
+import { detectAutoReply, NO_REPLY_SENDERS } from "@/lib/email/auto-reply";
+import { normalizeAddress, normalizeMessageId } from "@/lib/email/headers";
+import { replyMessageId, tokensFromAddresses } from "@/lib/email/message-id";
+import { stripQuotedText } from "@/lib/email/quotes";
+import { htmlToText, sanitizeEmailHtml } from "@/lib/email/sanitize";
+import { decideThread } from "@/lib/email/threading";
+import { writeTicketEvent } from "@/lib/events/write-ticket-event";
+import { runWorkflows } from "@/lib/workflows/engine";
+import { deliverOutboundMessage, EMAIL_SEND_JOB, getSupportSender, isOwnAddress, queueEmailSend, type Tx } from "./messages";
+import { deliverNotification, NOTIFICATION_SEND_JOB, queueAgentNotification } from "./notifications";
+import { parseInput } from "./shared";
+
+// ---------------------------------------------------------------------------
+// Input and result
+// ---------------------------------------------------------------------------
+
+const Address = z.object({ address: z.string(), name: z.string().optional() });
+
+/** The parsed email, as produced by an EmailAdapter. Validated at the service boundary. */
+export const ReceiveEmailInput = z.object({
+  messageId: z.string(),
+  inReplyTo: z.string().nullable(),
+  references: z.array(z.string()),
+  from: Address,
+  to: z.array(Address),
+  cc: z.array(Address),
+  subject: z.string(),
+  text: z.string(),
+  html: z.string().nullable(),
+  headers: z.record(z.string(), z.string()),
+  auth: z.object({
+    spf: z.enum(["pass", "fail", "none"]).optional(),
+    dkim: z.enum(["pass", "fail", "none"]).optional(),
+    dmarc: z.enum(["pass", "fail", "none"]).optional(),
+  }),
+  attachments: z.array(
+    z.object({ filename: z.string(), contentType: z.string(), size: z.number(), content: z.instanceof(Buffer) }),
+  ),
+  raw: z.instanceof(Buffer).nullable(),
+});
+
+export type IntakeResult =
+  | { status: "dropped"; reason: string }
+  | { status: "duplicate" }
+  | {
+      status: "stored";
+      ticketId: string;
+      ticketNumber: number;
+      messageId: string;
+      createdTicket: boolean;
+      /** "verified" = sent on to the requester; "unverified" = stored, nothing sent. */
+      agentReply: "verified" | "unverified" | null;
+      /** Follow-up jobs to run after the response (see runTicketJobs). */
+      jobIds: string[];
+    };
+
+/** At most this many acknowledgement emails per sender per hour (loop protection). */
+const AUTO_ACK_PER_HOUR = 3;
+
+/** Postgres "unique_violation". */
+const UNIQUE_VIOLATION = "23505";
+
+function isUniqueViolation(err: unknown): boolean {
+  const e = err as { code?: string; cause?: { code?: string } };
+  return e?.code === UNIQUE_VIOLATION || e?.cause?.code === UNIQUE_VIOLATION;
+}
+
+// ---------------------------------------------------------------------------
+// Lookups
+// ---------------------------------------------------------------------------
+
+/** Ticket id for any stored message or sent notification with one of these Message-IDs. */
+async function findTicketByMessageIds(db: Db, ids: string[]): Promise<string | null> {
+  if (ids.length === 0) return null;
+  const [message] = await db
+    .select({ ticketId: messages.ticketId })
+    .from(messages)
+    .where(inArray(messages.emailMessageId, ids))
+    .limit(1);
+  if (message) return message.ticketId;
+  const [notification] = await db
+    .select({ ticketId: notifications.ticketId })
+    .from(notifications)
+    .where(inArray(notifications.emailMessageId, ids))
+    .limit(1);
+  return notification?.ticketId ?? null;
+}
+
+/** The ticket with this number, and every address already on its conversation. */
+async function findTicketByNumber(db: Db, number: number) {
+  const [ticket] = await db
+    .select({ ticketId: tickets.id, requesterEmail: users.email })
+    .from(tickets)
+    .innerJoin(users, eq(users.id, tickets.requesterId))
+    .where(eq(tickets.number, number));
+  if (!ticket) return null;
+  const rows = await db
+    .select({ from: messages.fromAddress, to: messages.to, cc: messages.cc })
+    .from(messages)
+    .where(eq(messages.ticketId, ticket.ticketId));
+  const participants = new Set([ticket.requesterEmail]);
+  for (const row of rows) {
+    if (row.from) participants.add(row.from);
+    for (const person of [...row.to, ...row.cc]) participants.add(person.address);
+  }
+  return { ticketId: ticket.ticketId, participants: [...participants] };
+}
+
+/** Notifications carrying one of these reply tokens (unique index, equality lookup). */
+async function findNotificationsByTokens(db: Db, tokens: string[]) {
+  if (tokens.length === 0) return [];
+  return db
+    .select({ userId: notifications.userId, ticketId: notifications.ticketId, emailMessageId: notifications.emailMessageId })
+    .from(notifications)
+    .where(inArray(notifications.replyToken, tokens));
+}
+
+/** Has this email been stored (or, for agent replies, forwarded) already? */
+async function isDuplicate(db: Db, messageId: string): Promise<boolean> {
+  const [stored] = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(eq(messages.emailMessageId, messageId))
+    .limit(1);
+  if (stored) return true;
+  const [forwarded] = await db
+    .select({ id: jobs.id })
+    .from(jobs)
+    .where(eq(jobs.idempotencyKey, agentReplyKey(messageId)))
+    .limit(1);
+  return Boolean(forwarded);
+}
+
+/** Emailed agent replies are stored under the Message-ID we send them with, so the inbound id lives in this job key. */
+function agentReplyKey(inboundMessageId: string): string {
+  return `${EMAIL_SEND_JOB}:agent-reply:${inboundMessageId}`;
+}
+
+/** A stable id for the rare email that arrives without a Message-ID, so retries still dedupe. */
+function fallbackMessageId(email: InboundEmail): string {
+  const hash = createHash("sha256");
+  if (email.raw) hash.update(email.raw);
+  else hash.update([email.from.address, email.subject, email.text, email.headers["date"] ?? ""].join("\n"));
+  return `<missing-${hash.digest("hex").slice(0, 32)}@unseat.invalid>`;
+}
+
+/** Find the sender's user row, creating a requester (no password, can't sign in) if new. */
+async function findOrCreateRequester(tx: Tx, from: { address: string; name?: string }) {
+  const email = normalizeAddress(from.address);
+  const name = from.name?.trim() || email.split("@")[0];
+  await tx.insert(users).values({ email, name, role: "requester" }).onConflictDoNothing({ target: users.email });
+  const [user] = await tx.select({ id: users.id, role: users.role }).from(users).where(eq(users.email, email));
+  return user;
+}
+
+/**
+ * Count one acknowledgement for this sender in the current hour and say
+ * whether another is allowed. The counter lives in Postgres so it works on
+ * serverless, where every request may run in a fresh process.
+ */
+async function allowAutoAck(tx: Tx, address: string): Promise<boolean> {
+  const key = `auto-ack:${normalizeAddress(address)}`;
+  const [row] = await tx
+    .insert(rateLimits)
+    .values({ key, count: 1, windowStart: new Date() })
+    .onConflictDoUpdate({
+      target: rateLimits.key,
+      set: {
+        // A window older than an hour starts over at 1; otherwise add one.
+        count: sql`case when ${rateLimits.windowStart} < now() - interval '1 hour' then 1 else ${rateLimits.count} + 1 end`,
+        windowStart: sql`case when ${rateLimits.windowStart} < now() - interval '1 hour' then now() else ${rateLimits.windowStart} end`,
+      },
+    })
+    .returning({ count: rateLimits.count });
+  return row.count <= AUTO_ACK_PER_HOUR;
+}
+
+// ---------------------------------------------------------------------------
+// Blob storage (outside the transaction: uploads can be slow)
+// ---------------------------------------------------------------------------
+
+type StoredFiles = {
+  rawBlobKey: string | null;
+  attachments: { filename: string; contentType: string; size: number; blobKey: string }[];
+  skipped: number;
+};
+
+/** Keep only safe characters in a stored file name. */
+function safeName(filename: string): string {
+  return filename.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "").slice(0, 100) || "file";
+}
+
+async function storeFiles(email: InboundEmail, messageDbId: string): Promise<StoredFiles> {
+  const store = getBlobStore();
+  // No blob store configured (Rule 11): keep going without files. The status
+  // page already shows that storage is missing.
+  if (!store) return { rawBlobKey: null, attachments: [], skipped: email.attachments.length };
+
+  const prefix = `messages/${messageDbId}`;
+  const result: StoredFiles = { rawBlobKey: null, attachments: [], skipped: 0 };
+  try {
+    if (email.raw) {
+      await store.put(`${prefix}/raw.eml`, email.raw, "message/rfc822");
+      result.rawBlobKey = `${prefix}/raw.eml`;
+    }
+    for (const [index, file] of email.attachments.entries()) {
+      const blobKey = `${prefix}/${index + 1}-${safeName(file.filename)}`;
+      await store.put(blobKey, file.content, file.contentType);
+      result.attachments.push({ filename: file.filename, contentType: file.contentType, size: file.size, blobKey });
+    }
+  } catch (err) {
+    // A storage outage must not lose the email itself. Store what we have.
+    console.error("intake: blob upload failed", err);
+    result.skipped = email.attachments.length - result.attachments.length;
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// receiveEmail
+// ---------------------------------------------------------------------------
+
+export async function receiveEmail(actor: Actor, input: InboundEmail): Promise<IntakeResult> {
+  assertCan(actor, "ticket.create");
+  const email = parseInput(ReceiveEmailInput, input) as InboundEmail;
+  const db = getDb();
+
+  const fromAddress = normalizeAddress(email.from.address);
+  if (!fromAddress) return { status: "dropped", reason: "No sender address" };
+
+  // 1. Loop protection.
+  const support = await getSupportSender(db);
+  if (isOwnAddress(support, fromAddress)) return { status: "dropped", reason: "Sent from our own support address" };
+  const autoReason = detectAutoReply({ headers: email.headers, subject: email.subject, fromAddress });
+  if (autoReason) return { status: "dropped", reason: autoReason };
+
+  // 2. Dedupe.
+  const inboundId = normalizeMessageId(email.messageId) ?? fallbackMessageId(email);
+  if (await isDuplicate(db, inboundId)) return { status: "duplicate" };
+
+  const [knownSender] = await db
+    .select({ id: users.id, role: users.role })
+    .from(users)
+    .where(eq(users.email, fromAddress));
+  const isStaff = knownSender?.role === "agent" || knownSender?.role === "admin";
+
+  const replyToIds = [...new Set([email.inReplyTo, ...email.references].filter((id): id is string => Boolean(id)))];
+  // Notification tokens in "help+n-<token>@..." To/Cc addresses (D48). Only
+  // looked up for staff: a requester writing to such an address is just a
+  // requester, threaded the normal way.
+  const addressTokens = tokensFromAddresses([...email.to, ...email.cc].map((a) => a.address), support.domains);
+  const tokenNotifications = isStaff ? await findNotificationsByTokens(db, addressTokens) : [];
+
+  // 3. Thread.
+  const thread = await decideThread(
+    { replyToIds: [...replyToIds, ...tokenNotifications.map((n) => n.emailMessageId)], subject: email.subject, fromAddress },
+    {
+      findTicketByMessageIds: (ids) => findTicketByMessageIds(db, ids),
+      // Staff count as participants on every ticket, so an agent's email with
+      // only "[#123]" lands on that ticket (stored unverified, step 4) instead
+      // of opening a new ticket with the agent as requester.
+      findTicketByNumber: async (n) => {
+        const found = await findTicketByNumber(db, n);
+        if (found && isStaff) found.participants.push(fromAddress);
+        return found;
+      },
+    },
+  );
+  let existing = thread.kind === "existing" ? await loadTicket(db, thread.ticketId) : null;
+  // A reply to a closed ticket starts a new one that points back to it.
+  const previousTicketNumber = existing?.status === "closed" ? existing.number : null;
+  if (existing?.status === "closed") existing = null;
+
+  // 4. Who wrote it? (Looked up before threading; see below.)
+  let agentCheck: AgentReplyCheck | null = null;
+  if (existing && isStaff && existing.requesterId !== knownSender.id) {
+    const matched = replyToIds.length
+      ? await db
+          .select({
+            userId: notifications.userId,
+            ticketId: notifications.ticketId,
+            emailMessageId: notifications.emailMessageId,
+          })
+          .from(notifications)
+          .where(inArray(notifications.emailMessageId, replyToIds))
+      : [];
+    agentCheck = checkAgentReply({
+      sender: knownSender,
+      ticketId: existing.id,
+      replyToIds,
+      addressTokens,
+      notifications: [...matched, ...tokenNotifications],
+      auth: email.auth,
+    });
+  }
+
+  // 5. Files first (slow, outside the transaction), then everything else at once.
+  const messageDbId = randomUUID();
+  const files = await storeFiles(email, messageDbId);
+  const bodyText = email.text.trim() ? email.text : email.html ? htmlToText(email.html) : "";
+  const bodyHtml = sanitizeEmailHtml(email.html);
+
+  try {
+    return await db.transaction(async (tx) => {
+      const jobIds: string[] = [];
+
+      // The ticket.
+      let ticketId: string;
+      let ticketNumber: number;
+      let createdTicket = false;
+      let requesterId: string;
+      if (existing) {
+        ticketId = existing.id;
+        ticketNumber = existing.number;
+        requesterId = existing.requesterId;
+      } else {
+        const requester = await findOrCreateRequester(tx, email.from);
+        requesterId = requester.id;
+        const [ticket] = await tx
+          .insert(tickets)
+          .values({ subject: (email.subject || "(no subject)").slice(0, 500), requesterId, channel: "email" })
+          .returning({ id: tickets.id, number: tickets.number });
+        ticketId = ticket.id;
+        ticketNumber = ticket.number;
+        createdTicket = true;
+        await writeTicketEvent(tx, actor, {
+          ticketId,
+          type: "created",
+          meta: { via: "email", ...(previousTicketNumber ? { previousTicketNumber } : {}) },
+        });
+      }
+
+      const common = {
+        id: messageDbId,
+        ticketId,
+        channel: "email" as const,
+        fromAddress,
+        to: email.to,
+        cc: email.cc,
+        bodyHtmlSanitized: bodyHtml,
+        inReplyTo: email.inReplyTo,
+        rawBlobKey: files.rawBlobKey,
+      };
+      const fileMeta = files.skipped ? { attachmentsSkipped: files.skipped } : {};
+      let agentReply: "verified" | "unverified" | null = null;
+
+      if (agentCheck?.verified) {
+        // A genuine agent reply: becomes a public reply sent from the support
+        // address. Only the new text is kept for sending, not the quoted thread.
+        agentReply = "verified";
+        await tx.insert(messages).values({
+          ...common,
+          direction: "out",
+          visibility: "public",
+          authorType: "agent",
+          authorId: knownSender.id,
+          bodyText: stripQuotedText(bodyText),
+          // The email we send gets our own Message-ID, so the requester's next
+          // reply threads back by header. The agent's original id is kept in
+          // the job key below for dedupe.
+          emailMessageId: replyMessageId(ticketNumber, support.domain),
+        });
+        // A plain insert (not "on conflict do nothing"): if the same email
+        // races in twice, the unique key fails and the whole transaction rolls back.
+        const [job] = await tx
+          .insert(jobs)
+          .values({
+            type: EMAIL_SEND_JOB,
+            payload: { messageId: messageDbId, ticketId },
+            idempotencyKey: agentReplyKey(inboundId),
+          })
+          .returning({ id: jobs.id });
+        jobIds.push(job.id);
+        await tx
+          .update(tickets)
+          .set({ firstResponseAt: sql`coalesce(${tickets.firstResponseAt}, now())` })
+          .where(eq(tickets.id, ticketId));
+        await writeTicketEvent(tx, actor, {
+          ticketId,
+          type: "message_added",
+          meta: { via: "email", messageId: messageDbId, direction: "out", visibility: "public", authorType: "agent", authorId: knownSender.id, ...fileMeta },
+        });
+      } else if (agentCheck) {
+        // Looked like an agent but failed the check: keep it for the record,
+        // internal only, and send nothing (prod Section 9).
+        agentReply = "unverified";
+        await tx.insert(messages).values({
+          ...common,
+          direction: "in",
+          visibility: "internal",
+          authorType: "agent",
+          authorId: knownSender.id,
+          bodyText,
+          emailMessageId: inboundId,
+        });
+        await writeTicketEvent(tx, actor, {
+          ticketId,
+          type: "message_added",
+          meta: {
+            via: "email",
+            messageId: messageDbId,
+            direction: "in",
+            visibility: "internal",
+            authorType: "agent",
+            unverifiedAgentEmail: true,
+            reason: agentCheck.reason,
+            ...fileMeta,
+          },
+        });
+      } else {
+        // The requester (or someone they CC'd).
+        const author = existing ? await findOrCreateRequester(tx, email.from) : { id: requesterId };
+        await tx.insert(messages).values({
+          ...common,
+          direction: "in",
+          visibility: "public",
+          authorType: "requester",
+          authorId: author.id,
+          bodyText,
+          emailMessageId: inboundId,
+        });
+        await writeTicketEvent(tx, actor, {
+          ticketId,
+          type: "message_added",
+          meta: { via: "email", messageId: messageDbId, direction: "in", visibility: "public", authorType: "requester", ...fileMeta },
+        });
+
+        if (existing) {
+          await reopenOnReply(tx, actor, existing);
+          // Tell the assignee their requester replied.
+          if (existing.assigneeId) {
+            const job = await queueAgentNotification(tx, {
+              userId: existing.assigneeId,
+              ticketId,
+              ticketNumber,
+              type: "requester_replied",
+              idempotencyKey: `requester_replied:${messageDbId}`,
+            });
+            if (job) jobIds.push(job);
+          }
+        } else {
+          const ackJob = await queueAutoAck(tx, actor, { ticketId, ticketNumber, fromAddress, support });
+          if (ackJob) jobIds.push(ackJob);
+        }
+      }
+
+      if (files.attachments.length > 0) {
+        await tx.insert(attachments).values(files.attachments.map((file) => ({ ...file, messageId: messageDbId })));
+      }
+
+      // Workflows and AI run for what the requester wrote, not for agent mail.
+      if (!agentCheck) {
+        const trigger = createdTicket ? "ticket.created" : "reply.received";
+        const [job] = await tx
+          .insert(jobs)
+          .values({
+            type: TICKET_PROCESS_JOB,
+            payload: { ticketId, messageId: messageDbId, trigger },
+            idempotencyKey: `${TICKET_PROCESS_JOB}:${messageDbId}`,
+          })
+          .returning({ id: jobs.id });
+        jobIds.push(job.id);
+      }
+
+      return { status: "stored", ticketId, ticketNumber, messageId: messageDbId, createdTicket, agentReply, jobIds } as const;
+    });
+  } catch (err) {
+    // Two copies of the same email raced past the first check; the unique
+    // Message-ID (or job key) stopped the second one and rolled it back.
+    if (isUniqueViolation(err)) return { status: "duplicate" };
+    throw err;
+  }
+}
+
+async function loadTicket(db: Db, ticketId: string) {
+  const [ticket] = await db
+    .select({
+      id: tickets.id,
+      number: tickets.number,
+      status: tickets.status,
+      requesterId: tickets.requesterId,
+      assigneeId: tickets.assigneeId,
+    })
+    .from(tickets)
+    .where(eq(tickets.id, ticketId));
+  return ticket ?? null;
+}
+
+/**
+ * A requester reply wakes up a ticket that was waiting on them (pending) or
+ * that was resolved: it goes back to "open". Closed tickets never get here
+ * (a reply to those starts a new ticket).
+ */
+async function reopenOnReply(
+  tx: Tx,
+  actor: Actor,
+  ticket: { id: string; status: string },
+): Promise<void> {
+  if (ticket.status !== "pending" && ticket.status !== "resolved") return;
+  await tx
+    .update(tickets)
+    .set({ status: "open", ...(ticket.status === "resolved" ? { resolvedAt: null, resolvedBy: null } : {}) })
+    .where(eq(tickets.id, ticket.id));
+  await writeTicketEvent(tx, actor, {
+    ticketId: ticket.id,
+    type: "status_changed",
+    field: "status",
+    oldValue: ticket.status,
+    newValue: "open",
+    meta: { via: "email" },
+  });
+  if (ticket.status === "resolved") {
+    await writeTicketEvent(tx, actor, { ticketId: ticket.id, type: "reopened", meta: { via: "email" } });
+  }
+}
+
+/** "We got your message" for a new ticket, within the loop-protection limits. */
+async function queueAutoAck(
+  tx: Tx,
+  actor: Actor,
+  input: { ticketId: string; ticketNumber: number; fromAddress: string; support: { name: string; domain: string } },
+): Promise<string | null> {
+  if (NO_REPLY_SENDERS.test(input.fromAddress)) return null;
+  if (!(await allowAutoAck(tx, input.fromAddress))) return null;
+
+  const [ack] = await tx
+    .insert(messages)
+    .values({
+      ticketId: input.ticketId,
+      channel: "email",
+      direction: "out",
+      visibility: "public",
+      authorType: "system",
+      bodyText: [
+        `Thanks for contacting ${input.support.name}. We received your request and opened ticket #${input.ticketNumber}.`,
+        "",
+        "Reply to this email to add more details. Please keep the ticket number in the subject.",
+      ].join("\n"),
+      emailMessageId: replyMessageId(input.ticketNumber, input.support.domain),
+    })
+    .returning({ id: messages.id });
+  await writeTicketEvent(tx, actor, {
+    ticketId: input.ticketId,
+    type: "message_added",
+    meta: { via: "email", messageId: ack.id, direction: "out", visibility: "public", authorType: "system", autoAck: true },
+  });
+  return queueEmailSend(tx, { messageId: ack.id, ticketId: input.ticketId });
+}
+
+// ---------------------------------------------------------------------------
+// Jobs: follow-up work after an email is stored
+// ---------------------------------------------------------------------------
+
+export const TICKET_PROCESS_JOB = "ticket.process";
+
+/** Job types this file knows how to run. The sweep hands these to runInboxJob. */
+export const INBOX_JOB_TYPES = [EMAIL_SEND_JOB, NOTIFICATION_SEND_JOB, TICKET_PROCESS_JOB] as const;
+
+/** Give up after this many failed attempts; the job is marked "failed" for an admin to see. */
+const MAX_ATTEMPTS = 8;
+
+/** A job stuck in "running" this long was interrupted (process died); it may be claimed again. */
+const STALE_RUNNING_MS = 10 * 60 * 1000;
+
+type JobOutcome = "done" | "busy";
+
+const TicketProcessPayload = z.object({
+  ticketId: z.string().uuid(),
+  messageId: z.string().uuid(),
+  trigger: z.enum(["ticket.created", "reply.received"]),
+});
+
+/** Workflows for the trigger, then the AI pipeline, then workflows for fields the AI changed. */
+async function processTicket(payload: unknown): Promise<JobOutcome> {
+  const { ticketId, messageId, trigger } = TicketProcessPayload.parse(payload);
+  await runWorkflows({ ticketId, trigger, depth: 0 });
+  const ai = await runAiPipeline({ ticketId, messageId, trigger });
+  if (ai.status === "busy") return "busy";
+  if (ai.changedFields.length > 0) {
+    await runWorkflows({ ticketId, trigger: "field.changed", depth: 1 });
+  }
+  return "done";
+}
+
+async function runHandler(type: string, payload: unknown): Promise<JobOutcome> {
+  const data = payload as { messageId?: string; notificationId?: string };
+  switch (type) {
+    case EMAIL_SEND_JOB:
+      await deliverOutboundMessage(z.string().uuid().parse(data.messageId));
+      return "done";
+    case NOTIFICATION_SEND_JOB:
+      await deliverNotification(z.string().uuid().parse(data.notificationId));
+      return "done";
+    case TICKET_PROCESS_JOB:
+      return processTicket(payload);
+    default:
+      throw new Error(`Unknown job type: ${type}`);
+  }
+}
+
+/**
+ * Run one inbox job if it is due. Safe to call twice and from two places at
+ * once (after() and the sweep): claiming flips the row to "running" in one
+ * UPDATE, so only one caller wins.
+ */
+export async function runInboxJob(jobId: string): Promise<"done" | "busy" | "failed" | "retry" | "skipped"> {
+  const db = getDb();
+  const [job] = await db
+    .update(jobs)
+    .set({ status: "running" })
+    .where(
+      and(
+        eq(jobs.id, jobId),
+        inArray(jobs.type, [...INBOX_JOB_TYPES]),
+        or(
+          and(eq(jobs.status, "pending"), lte(jobs.runAfter, new Date())),
+          and(eq(jobs.status, "running"), lt(jobs.updatedAt, new Date(Date.now() - STALE_RUNNING_MS))),
+        ),
+      ),
+    )
+    .returning();
+  if (!job) return "skipped";
+
+  try {
+    const outcome = await runHandler(job.type, job.payload);
+    if (outcome === "busy") {
+      // The AI is busy with this ticket: try again in a minute, without
+      // counting it as a failure.
+      await db
+        .update(jobs)
+        .set({ status: "pending", runAfter: new Date(Date.now() + 60_000) })
+        .where(eq(jobs.id, job.id));
+      return "busy";
+    }
+    await db.update(jobs).set({ status: "done", lastError: null }).where(eq(jobs.id, job.id));
+    return "done";
+  } catch (err) {
+    const attempts = job.attempts + 1;
+    const message = err instanceof Error ? err.message : String(err);
+    // Back off: 1, 2, 4, 8 ... minutes, at most an hour.
+    const delayMs = Math.min(2 ** (attempts - 1), 60) * 60_000;
+    await db
+      .update(jobs)
+      .set({
+        status: attempts >= MAX_ATTEMPTS ? "failed" : "pending",
+        attempts,
+        lastError: message.slice(0, 1000),
+        runAfter: new Date(Date.now() + delayMs),
+      })
+      .where(eq(jobs.id, job.id));
+    console.error(`jobs: ${job.type} ${job.id} failed (attempt ${attempts})`, err);
+    return attempts >= MAX_ATTEMPTS ? "failed" : "retry";
+  }
+}
+
+/** The name agreed for the sweep. Runs any inbox job type, not only ticket.process. */
+export const processTicketJob = runInboxJob;
+
+/** Emails go out before workflows and AI run, so the acknowledgement arrives first. */
+const JOB_ORDER: Record<string, number> = { [EMAIL_SEND_JOB]: 0, [NOTIFICATION_SEND_JOB]: 1, [TICKET_PROCESS_JOB]: 2 };
+
+/**
+ * Run every due inbox job for one ticket, including jobs created while
+ * running (an AI reply queues an email.send). Called from after() once intake
+ * or a reply has returned. Anything that fails stays pending for the sweep.
+ */
+export async function runTicketJobs(ticketId: string): Promise<void> {
+  const db = getDb();
+  const tried = new Set<string>();
+  for (let round = 0; round < 5; round++) {
+    const due = await db
+      .select({ id: jobs.id, type: jobs.type })
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.status, "pending"),
+          lte(jobs.runAfter, new Date()),
+          inArray(jobs.type, [...INBOX_JOB_TYPES]),
+          sql`${jobs.payload}->>'ticketId' = ${ticketId}`,
+        ),
+      );
+    const fresh = due.filter((j) => !tried.has(j.id)).sort((a, b) => (JOB_ORDER[a.type] ?? 9) - (JOB_ORDER[b.type] ?? 9));
+    if (fresh.length === 0) return;
+    for (const job of fresh) {
+      tried.add(job.id);
+      await runInboxJob(job.id);
+    }
+  }
+}

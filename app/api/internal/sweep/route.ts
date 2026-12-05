@@ -2,9 +2,10 @@
 //
 // Retries pending jobs, writes SLA warnings and breaches, and sends
 // escalations. It must be idempotent: calling it twice in a row is safe.
-// Step 1 only wires up the protection; the work itself arrives in later steps.
+// SLA warnings, breaches and escalations arrive in Step 11.
 
 import { checkCronAuth } from "@/lib/internal/cron-auth";
+import { runDueJobs } from "@/lib/services/jobs";
 
 async function handle(request: Request) {
   const auth = checkCronAuth(request);
@@ -18,7 +19,8 @@ async function handle(request: Request) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  return Response.json({ ok: true, ran: [] }, { headers: { "Cache-Control": "no-store" } });
+  const jobs = await runDueJobs();
+  return Response.json({ ok: true, ran: ["jobs"], jobs }, { headers: { "Cache-Control": "no-store" } });
 }
 
 // Vercel Schedules send POST by default; GET is handy for manual curl tests.
