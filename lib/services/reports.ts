@@ -20,6 +20,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import type { Actor } from "@/lib/auth/actor";
 import { assertCan } from "@/lib/auth/can";
+import { teamSubtreeOfUserSql } from "@/lib/auth/ticket-access";
 import { getDb, type Db } from "@/lib/db/client";
 import { ValidationFailed } from "@/lib/errors";
 import { DEFAULT_PRICES } from "@/lib/ai/provider-info";
@@ -37,6 +38,8 @@ import {
   groupValue,
   inRange,
   labelFor,
+  ticketScope,
+  type FieldFilters,
   type GroupSpec,
   type Range,
   type ReportField,
@@ -44,6 +47,7 @@ import {
 import { isTimeZone } from "@/lib/reports/time";
 import { getSetting } from "@/lib/settings";
 import { parseInput } from "./shared";
+import { loadTeamNodes } from "./teams";
 
 export { ReportDefinition, type ReportDefinitionInput } from "@/lib/reports/definition";
 export type { ReportField } from "@/lib/reports/sql";
@@ -65,6 +69,12 @@ export const ReportFiltersInput = FieldFiltersInput.extend({
     path: ["to"],
   });
 export type ReportFilters = z.infer<typeof ReportFiltersInput>;
+
+/** Volume: the filters, and optionally whether to count per day or per week. */
+export const VolumeInput = z.intersection(ReportFiltersInput, z.object({ interval: z.enum(["day", "week"]).optional() }));
+
+/** The longest range that can be counted per day (longer ones count per week). */
+const MAX_DAY_BUCKETS = 400;
 
 /** Built-in fields the breakdown can group by; custom fields are "custom.<key>". */
 export const BUILT_IN_GROUPS = GROUPS;
@@ -144,7 +154,13 @@ export type BreakdownRow = {
   slaResolution: Ratio;
   reopen: Ratio;
 };
-export type Breakdown = { groupBy: string; groupLabel: string; rows: BreakdownRow[] };
+export type Breakdown = {
+  groupBy: string;
+  groupLabel: string;
+  /** Set when a ticket can count in several rows (departments, tags, multi-select fields). */
+  groupNote: string | null;
+  rows: BreakdownRow[];
+};
 
 export type ReportResult = {
   metric: string;
@@ -160,6 +176,8 @@ export type RunReportResult = {
   range: { from: string; to: string; fromDay: string; toDay: string; timeZone: string };
   /** The field the report is split by, or null. */
   groupLabel: string | null;
+  /** Set when a ticket can count in several groups, so the groups add up to more than the total. */
+  groupNote: string | null;
   kind: "single" | "grouped" | "series";
   /** The metric over everything the filters match. */
   total: Cell;
@@ -180,7 +198,7 @@ export type RunReportResult = {
 
 async function loadFields(): Promise<ReportField[]> {
   const rows = (await getDb().execute(sql`
-    select key, label, type, options, archived_at is not null as archived
+    select key, label, type, options, archived_at is not null as archived, depends_on as "dependsOn"
     from field_definitions where entity = 'ticket'
     order by archived_at nulls first, position, created_at`)) as unknown as ReportField[];
   return rows.map((r) => ({ ...r, options: r.options ?? [] }));
@@ -205,7 +223,18 @@ async function prepare(actor: Actor, input: unknown) {
   assertCan(actor, "reports.read");
   const filters = parseInput(ReportFiltersInput, input);
   const fields = await loadFields();
-  return { filters, fields, where: fieldFilters(filters, fields), db: getDb() };
+  return { filters, fields, where: scopedFilters(actor, filters, fields), db: getDb() };
+}
+
+/** The field filters, limited to the tickets this person may see (admins: all). */
+function scopedFilters(actor: Actor, filters: FieldFilters, fields: ReportField[]): SQL {
+  return sql`${fieldFilters(filters, fields)} and ${ticketScope(actor)}`;
+}
+
+/** "IT › Network" labels for the department ids that appear as group values. */
+async function teamNames(db: Db, spec: GroupSpec): Promise<Map<string, string>> {
+  if (spec.labelling.kind !== "team") return new Map();
+  return new Map((await loadTeamNodes(db)).map((t) => [t.id, t.label]));
 }
 
 /** Names for the user ids that appear as group values (assignee and agent fields). */
@@ -416,14 +445,17 @@ export async function overview(actor: Actor, input: z.input<typeof ReportFilters
 }
 
 /**
- * Tickets created and resolved per day (or per week for ranges over 62
- * days), empty buckets included, in the organisation's time zone.
+ * Tickets created and resolved per day or per week, empty buckets included,
+ * in the organisation's time zone. Without a choice, ranges over 62 days
+ * count per week. "day" works up to 400 days; longer ranges count per week,
+ * and the result's `interval` says which was used.
  */
-export async function volume(actor: Actor, input: z.input<typeof ReportFiltersInput>): Promise<Volume> {
+export async function volume(actor: Actor, input: z.input<typeof VolumeInput>): Promise<Volume> {
+  const { interval: asked } = parseInput(VolumeInput, input);
   const { filters: f, where, db } = await prepare(actor, input);
   const timeZone = await orgTimeZone();
   const days = (Date.parse(f.to) - Date.parse(f.from)) / 86_400_000;
-  const interval = days > 62 ? "week" : "day";
+  const interval = asked === "week" || days > MAX_DAY_BUCKETS ? "week" : asked === "day" ? "day" : days > 62 ? "week" : "day";
   const rows = (await db.execute(sql`
     with buckets as (
       select generate_series(date_trunc(${interval}, ${f.from}::timestamptz at time zone ${timeZone}),
@@ -454,6 +486,16 @@ export async function backlog(actor: Actor, input: z.input<typeof ReportFiltersI
       count(*) filter (where now() - t.created_at >= interval '7 days')::int as gt7
     from tickets t where ${IS_OPEN} and ${where}`)) as unknown as Record<string, unknown>[];
   return BACKLOG_BUCKETS.map((b) => ({ key: b.key, label: b.label, count: num(row[b.key]) }));
+}
+
+/** The oldest open ticket right now, under the same field filters (a snapshot, like the backlog), or null if none is open. */
+export async function oldestOpen(actor: Actor, input: z.input<typeof ReportFiltersInput>): Promise<{ ticketNumber: number; ageSeconds: number } | null> {
+  const { where, db } = await prepare(actor, input);
+  const [row] = (await db.execute(sql`
+    select t.number, extract(epoch from now() - t.created_at) as age
+    from tickets t where ${IS_OPEN} and ${where}
+    order by t.created_at, t.number limit 1`)) as unknown as { number: number; age: unknown }[];
+  return row ? { ticketNumber: Number(row.number), ageSeconds: num(row.age) } : null;
 }
 
 /** Open tickets per assignee now, and tickets resolved in range per assignee. */
@@ -531,18 +573,20 @@ export async function breakdown(actor: Actor, input: z.input<typeof BreakdownInp
   assertCan(actor, "reports.read");
   const { filters: f, groupBy } = parseInput(BreakdownInput, input);
   const fields = await loadFields();
-  const where = fieldFilters(f, fields);
+  const where = scopedFilters(actor, f, fields);
   const spec = groupSpec(groupBy, fields);
   const db = getDb();
   const rows = (await aggregate(db, f, where, spec)).filter((a) => !isEmpty(a));
   const names = await userNames(db, spec, rows.map((r) => r.group));
+  const teams = await teamNames(db, spec);
   rows.sort((a, b) => b.created - a.created || (a.group === null ? 1 : b.group === null ? -1 : a.group.localeCompare(b.group)));
   return {
     groupBy,
     groupLabel: spec.label,
+    groupNote: spec.note ?? null,
     rows: rows.map((a) => ({
       group: a.group,
-      label: labelFor(a.group, spec.labelling, names),
+      label: labelFor(a.group, spec.labelling, names, teams),
       created: a.created,
       open: a.open,
       resolved: a.resolved,
@@ -570,8 +614,29 @@ export async function listReportFields(actor: Actor): Promise<ReportField[]> {
 export async function listReportCategories(actor: Actor): Promise<string[]> {
   assertCan(actor, "reports.read");
   const rows = (await getDb().execute(sql`
-    select distinct category from tickets where category is not null and category <> '' order by category limit 200`)) as unknown as { category: string }[];
+    select distinct t.category from tickets t
+    where t.category is not null and t.category <> '' and ${ticketScope(actor)}
+    order by t.category limit 200`)) as unknown as { category: string }[];
   return rows.map((r) => r.category);
+}
+
+/**
+ * Departments for the Department filter and the wallboard picker, labelled
+ * "IT › Network", parents before children. Admins get every department;
+ * an agent gets the departments they're in and everything below them.
+ * Archived departments are left out.
+ */
+export async function listReportTeams(actor: Actor): Promise<{ id: string; label: string }[]> {
+  assertCan(actor, "reports.read");
+  const db = getDb();
+  // Labels come from the whole tree, so a live sub-department of an archived one still reads "Old › New".
+  const all = (await loadTeamNodes(db)).filter((t) => !t.archived).map((t) => ({ id: t.id, label: t.label }));
+  if (actor.type === "user" && actor.role === "admin") return all;
+  if (actor.type !== "user" || !actor.id) return [];
+  const mine = new Set(
+    ((await db.execute(sql`select id::text as id from ${teamSubtreeOfUserSql(actor.id)} s(id)`)) as unknown as { id: string }[]).map((r) => r.id),
+  );
+  return all.filter((t) => mine.has(t.id));
 }
 
 /** People who can be assignees, for the assignee filter. */
@@ -704,7 +769,7 @@ export async function runReport(actor: Actor, input: ReportDefinitionInput): Pro
   const metric = BUILDER_METRICS[def.metric];
   const spec = groupSpec(def.groupBy, fields);
   const noGroup = groupSpec("none", fields);
-  const where = fieldFilters(def.filters, fields);
+  const where = scopedFilters(actor, def.filters, fields);
   const grouped = def.groupBy !== "none";
   const interval = def.over === "none" ? null : def.over;
   if (interval && pointCount(range.fromDay, range.toDay, interval) > MAX_POINTS) {
@@ -730,6 +795,7 @@ export async function runReport(actor: Actor, input: ReportDefinitionInput): Pro
     metric: { id: metric.id, label: metric.label, unit: metric.unit, snapshot: metric.snapshot },
     range: { ...range, timeZone },
     groupLabel: grouped ? spec.label : null,
+    groupNote: grouped ? (spec.note ?? null) : null,
     kind: interval ? "series" : grouped ? "grouped" : "single",
     total,
     groups: [],
@@ -753,7 +819,8 @@ export async function runReport(actor: Actor, input: ReportDefinitionInput): Pro
     }
   }
   const names = await userNames(db, spec, groupRows.map((r) => r.group));
-  const label = (g: string | null) => labelFor(g, spec.labelling, names);
+  const teams = await teamNames(db, spec);
+  const label = (g: string | null) => labelFor(g, spec.labelling, names, teams);
 
   if (!interval) {
     if (grouped) {
@@ -818,7 +885,7 @@ export async function run(actor: Actor, input: z.input<typeof RunReportInput>): 
   const f = parseInput(ReportFiltersInput, { ...(data.filters as object), from: data.from, to: data.to });
   const fields = await loadFields();
   const spec = groupSpec(data.groupBy ?? "none", fields);
-  let rows = await aggregate(getDb(), f, fieldFilters(f, fields), spec);
+  let rows = await aggregate(getDb(), f, scopedFilters(actor, f, fields), spec);
   // Ungrouped: always exactly one row (zeros when nothing matches). Grouped: only groups with something in them.
   rows = data.groupBy ? rows.filter((a) => !isEmpty(a)) : [rows[0] ?? emptyAgg()];
   return {

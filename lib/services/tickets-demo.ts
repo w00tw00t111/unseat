@@ -13,6 +13,7 @@ import { getDb } from "@/lib/db/client";
 import { fieldDefinitions, messages, ticketEvents, tickets, users } from "@/lib/db/schema";
 import { writeTicketEvent } from "@/lib/events/write-ticket-event";
 import { syncSla } from "./sla-engine";
+import { defaultTeamId } from "./teams";
 
 type DemoTicket = {
   from: { email: string; name: string };
@@ -139,6 +140,8 @@ export async function seedDemoTickets(actor: Actor): Promise<{ created: number }
         Object.entries(custom).filter(([key, value]) => fields.find((f) => f.key === key)?.options.some((o) => o.value === value)),
       );
 
+    // Demo tickets land where real email would: the default team.
+    const teamId = await defaultTeamId(tx);
     for (const demo of DEMO) {
       const createdAt = new Date(Date.now() - demo.hoursAgo * 3_600_000);
       await tx.insert(users).values({ email: demo.from.email, name: demo.from.name, role: "requester" }).onConflictDoNothing({ target: users.email });
@@ -150,6 +153,7 @@ export async function seedDemoTickets(actor: Actor): Promise<{ created: number }
         .values({
           subject: demo.subject,
           requesterId: requester.id,
+          teamId,
           status: demo.status,
           priority: demo.priority,
           category: demo.category ?? null,

@@ -29,6 +29,8 @@ export async function inviteAction(_prev: InviteFormState, form: FormData): Prom
       name: text(form, "name"),
       role: text(form, "role") === "admin" ? "admin" : "agent",
       temporaryPassword: temporaryPassword || undefined,
+      // The ticked departments; none ticked means the default one.
+      teamIds: form.getAll("teamIds").filter((v): v is string => typeof v === "string" && v !== ""),
     });
     revalidatePath("/settings/users");
     return {

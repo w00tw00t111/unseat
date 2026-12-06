@@ -12,6 +12,7 @@ import { Input, Select } from "@/components/shell/form-controls";
 import { PRIORITY_LABEL, STATUS_LABEL } from "@/components/tickets/chips";
 import { RANGE_PRESETS } from "@/lib/reports/params";
 import { cn } from "@/lib/utils";
+import { useSubmitEarlyChanges } from "./use-early-changes";
 
 export type ReportFilterField = { key: string; label: string; options: { value: string; label: string }[] };
 
@@ -23,6 +24,7 @@ export type ReportFilterValues = {
   priority: string;
   category: string;
   assignee: string;
+  team: string;
   groupBy: string;
   custom: Record<string, string>;
 };
@@ -37,16 +39,20 @@ export function ReportFilters({
   fields,
   assignees,
   categories,
+  teams,
 }: {
   values: ReportFilterValues;
   fields: ReportFilterField[];
   assignees: { id: string; name: string }[];
   categories: string[];
+  /** Departments the viewer can see, labelled "IT › Network". */
+  teams: { id: string; label: string }[];
 }) {
   const form = useRef<HTMLFormElement>(null);
   const [range, setRange] = useState(values.range);
   const submit = () => form.current?.requestSubmit();
-  const activeCount = [values.status, values.priority, values.category, values.assignee, ...Object.values(values.custom)].filter(Boolean).length;
+  useSubmitEarlyChanges(form);
+  const activeCount = [values.status, values.priority, values.category, values.assignee, values.team, ...Object.values(values.custom)].filter(Boolean).length;
   const active = activeCount > 0;
   // On a phone the field filters fold away behind one button (open when some are set),
   // so the numbers start on the first screen. From sm up they're always shown.
@@ -139,6 +145,19 @@ export function ReportFilters({
             <option key={a.id} value={a.id}>{a.name}</option>
           ))}
         </Select>
+
+        {teams.length > 0 && (
+          <>
+            <label className="sr-only" htmlFor="report-team">Department</label>
+            <Select id="report-team" name="team" defaultValue={values.team} onChange={submit} className={select}>
+              <option value="">Any department</option>
+              <option value="none">No department</option>
+              {teams.map((t) => (
+                <option key={t.id} value={t.id}>{t.label}</option>
+              ))}
+            </Select>
+          </>
+        )}
 
         {/* Rule 7: every custom field with options is a filter too. */}
         {fields.map((field) => (

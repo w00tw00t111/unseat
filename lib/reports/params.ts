@@ -17,7 +17,7 @@ export const RANGE_PRESETS = [
 export type RangePreset = (typeof RANGE_PRESETS)[number]["value"] | "custom";
 
 /** Built-in filters that take one value from the URL. */
-const LIST_FILTERS = ["status", "priority", "category", "channel"] as const;
+const LIST_FILTERS = ["status", "priority", "category", "channel", "team"] as const;
 // The same "cf.<key>" names as the inbox filters.
 const CUSTOM_PREFIX = "cf.";
 
@@ -30,6 +30,8 @@ export type ReportParams = {
   timeZone: string;
   filters: ReportFilters;
   groupBy: string;
+  /** Volume per day or per week (?over=); unset lets the range length decide. */
+  interval?: "day" | "week";
 };
 
 export type SearchParams = Record<string, string | string[] | undefined>;
@@ -77,7 +79,9 @@ export function parseReportParams(params: SearchParams, now = Date.now(), timeZo
   };
   Object.assign(filters, parseFieldFilters(params));
 
-  return { range, fromDate, toDate, timeZone, filters, groupBy: one(params.groupBy) ?? "category" };
+  const over = one(params.over);
+  const interval = over === "day" || over === "week" ? over : undefined;
+  return { range, fromDate, toDate, timeZone, filters, groupBy: one(params.groupBy) ?? "category", ...(interval && { interval }) };
 }
 
 /** The field filters in a URL (?priority=high&assignee=none&cf.device_type=laptop...). */
@@ -121,11 +125,12 @@ export function reportQuery(p: ReportParams, extra: Record<string, string> = {})
   }
   appendFieldFilters(q, p.filters);
   q.set("groupBy", p.groupBy);
+  if (p.interval) q.set("over", p.interval);
   for (const [k, v] of Object.entries(extra)) q.set(k, v);
   return q.toString();
 }
 
 /** True when any field filter (not the date range) is set. */
 export function hasFieldFilters(f: ReportFilters): boolean {
-  return Boolean(f.status || f.priority || f.category || f.channel || f.assigneeId || f.tag || f.custom);
+  return Boolean(f.status || f.priority || f.category || f.channel || f.team || f.assigneeId || f.tag || f.custom);
 }

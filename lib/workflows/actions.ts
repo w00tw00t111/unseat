@@ -47,6 +47,9 @@ export async function applyAction(action: WorkflowAction, ctx: ActionContext, in
         await tickets.update(ctx.actor, { number: ctx.number, custom: { [key]: action.value } }, ctx.db);
       } else if (action.field === "status" || action.field === "priority") {
         await tickets.update(ctx.actor, { number: ctx.number, [action.field]: action.value as never }, ctx.db);
+      } else if (action.field === "team") {
+        // "Assign to department". The tickets service refuses an archived or missing one.
+        await tickets.update(ctx.actor, { number: ctx.number, teamId: String(action.value) }, ctx.db);
       } else if (action.field === "category") {
         await tickets.update(ctx.actor, { number: ctx.number, category: action.value === null ? null : String(action.value) }, ctx.db);
       } else {

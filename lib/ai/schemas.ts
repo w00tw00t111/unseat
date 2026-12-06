@@ -33,6 +33,11 @@ export const TriageOutput = z.object({
     .max(20)
     .describe("Values for the listed fillable fields only; omit fields you are unsure about"),
   search_query: z.string().max(200).describe("The customer's question rewritten as a short search query"),
+  department_id: z
+    .string()
+    .max(80)
+    .nullable()
+    .describe("Id of the department whose work this is, from the Departments list; null when no list is given or you are unsure"),
 });
 export type TriageOutput = z.infer<typeof TriageOutput>;
 

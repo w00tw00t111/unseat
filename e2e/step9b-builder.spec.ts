@@ -87,13 +87,13 @@ test("saves and shares the report", async () => {
   const dialog = page.getByRole("dialog", { name: "Save report" });
   await dialog.getByLabel("Name").fill("Resolved by priority");
   await dialog.getByLabel("Description (optional)").fill("Weekly look at what we closed");
-  await dialog.getByRole("checkbox", { name: /Share with the team/ }).click();
+  await dialog.getByRole("checkbox", { name: /Share with everyone/ }).click();
   await dialog.getByRole("button", { name: "Save report" }).click();
 
   await expect(page).toHaveURL(/\/reports\/saved\/[0-9a-f-]{36}$/);
   reportUrl = new URL(page.url()).pathname;
   await expect(page.getByRole("heading", { name: "Resolved by priority", level: 1 })).toBeVisible();
-  await expect(page.getByText("Shared with the team")).toBeVisible();
+  await expect(page.getByText("Shared with everyone")).toBeVisible();
   // It opens with the settings it was saved with.
   await expect(page.getByLabel("Split by field")).toHaveValue("priority");
   await expect(page.getByRole("button", { name: /^Status: Resolved/ })).toBeVisible();

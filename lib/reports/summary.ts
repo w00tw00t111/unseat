@@ -10,6 +10,7 @@ const BUILT_IN_GROUPS: Record<string, string> = {
   priority: "priority",
   category: "category",
   assignee: "assignee",
+  team: "department",
   channel: "channel",
   tag: "tag",
 };

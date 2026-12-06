@@ -109,7 +109,7 @@ export function SavedReportControls({ report, isAdmin, pinTargets }: { report: S
               {targets.map((t) => (
                 <DropdownMenuItem key={t.id} onClick={() => pin(t.id)}>
                   <span className="truncate">{t.name}</span>
-                  {t.visibility === "shared" && <span className="ml-auto text-[0.72rem] text-muted-foreground">Team</span>}
+                  {t.visibility === "shared" && <span className="ml-auto text-[0.72rem] text-muted-foreground">Shared</span>}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuGroup>
@@ -130,7 +130,7 @@ export function SavedReportControls({ report, isAdmin, pinTargets }: { report: S
             {report.canEdit && <DropdownMenuItem onClick={() => setDialog("copy")}>Save as a new report</DropdownMenuItem>}
             {report.canShare &&
               (report.visibility === "private" ? (
-                <DropdownMenuItem onClick={() => share("shared")}>Share with the team</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => share("shared")}>Share with everyone</DropdownMenuItem>
               ) : (
                 <DropdownMenuItem onClick={() => share("private")}>Stop sharing</DropdownMenuItem>
               ))}
@@ -175,7 +175,7 @@ export function SavedReportControls({ report, isAdmin, pinTargets }: { report: S
           <DialogHeader>
             <DialogTitle>Delete &quot;{report.name}&quot;?</DialogTitle>
             <DialogDescription>
-              {report.visibility === "shared" ? "The whole team loses this report, and it comes off every dashboard it's pinned to." : "It also comes off any dashboard it's pinned to."} This can&apos;t be undone.
+              {report.visibility === "shared" ? "Everyone loses this report, and it comes off every dashboard it's pinned to." : "It also comes off any dashboard it's pinned to."} This can&apos;t be undone.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="-mx-5 -mb-5">
@@ -264,7 +264,7 @@ function NameDialog({
             <label className="flex items-start gap-2.5 text-[0.85rem]">
               <Checkbox name="shared" className="mt-0.5" />
               <span>
-                Share with the team
+                Share with everyone
                 <span className="block text-[0.78rem] text-muted-foreground">Everyone can see it; only admins can change it.</span>
               </span>
             </label>

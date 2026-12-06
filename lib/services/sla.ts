@@ -21,6 +21,7 @@ import { writeAdminEvent } from "@/lib/settings";
 import { CalendarSchema, HolidaySchema, WeeklyHoursSchema, isAlwaysOpen, parseCalendar, workingDayMinutes, type Holiday, type WeeklyHours } from "@/lib/sla/calendar";
 import { EscalationsSchema, TargetsSchema, orderPolicies, parsePolicy, type Escalations, type Targets } from "@/lib/sla/policy";
 import { ConditionsSchema, buildFieldCatalog, validateConditions, type Conditions } from "@/lib/workflows/conditions";
+import { loadTeamNodes } from "./teams";
 import { SLA_RECOMPUTE_JOB } from "./intake";
 import { parseInput } from "./shared";
 import { ensureDefaultPolicy, syncSla } from "./sla-engine";
@@ -149,8 +150,10 @@ export async function savePolicy(actor: Actor, input: z.input<typeof SavePolicyI
         .select({ key: fieldDefinitions.key, label: fieldDefinitions.label, type: fieldDefinitions.type, options: fieldDefinitions.options, archivedAt: fieldDefinitions.archivedAt })
         .from(fieldDefinitions)
         .where(eq(fieldDefinitions.entity, "ticket"));
+      // Departments too, so a Department condition is checked against real departments (with roll-up labels).
       const catalog = buildFieldCatalog(
         defs.map((d) => ({ ...d, options: Array.isArray(d.options) ? (d.options as { value: string; label: string }[]) : undefined, archived: d.archivedAt !== null })),
+        await loadTeamNodes(tx),
       );
       const issues = validateConditions(parsed.data, catalog);
       if (issues.length) {

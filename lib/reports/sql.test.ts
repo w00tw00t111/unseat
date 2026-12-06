@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { OTHER_GROUP, groupSpec, labelFor, type ReportField } from "./sql";
+import { PgDialect } from "drizzle-orm/pg-core";
+import type { SQL } from "drizzle-orm";
+import { OTHER_GROUP, chainOptions, fieldFilters, groupSpec, labelFor, type ReportField } from "./sql";
+
+/** The SQL text and bound values a fragment becomes. */
+const render = (fragment: SQL) => new PgDialect().sqlToQuery(fragment);
 
 const fields: ReportField[] = [
   { key: "device_type", label: "Device type", type: "dropdown", options: [{ value: "laptop", label: "Laptop" }], archived: false },
@@ -27,5 +32,72 @@ describe("grouping", () => {
     expect(() => groupSpec("custom.nope", fields)).toThrow();
     expect(() => groupSpec("custom.notes", fields)).toThrow();
     expect(() => groupSpec("subject", fields)).toThrow();
+  });
+});
+
+describe("dependent fields", () => {
+  const chain: ReportField[] = [
+    { key: "make", label: "Make", type: "dropdown", archived: false, options: [{ value: "toyota", label: "Toyota" }, { value: "ford", label: "Ford" }] },
+    {
+      key: "model",
+      label: "Model",
+      type: "dropdown",
+      archived: false,
+      dependsOn: "make",
+      options: [
+        { value: "corolla", label: "Corolla", parent: "toyota" },
+        { value: "focus", label: "Focus", parent: "ford" },
+      ],
+    },
+    {
+      key: "color",
+      label: "Color",
+      type: "dropdown",
+      archived: false,
+      dependsOn: "model",
+      options: [
+        { value: "blue", label: "Blue", parent: "corolla" },
+        { value: "blue_2", label: "Blue", parent: "focus" },
+      ],
+    },
+  ];
+
+  it("labels each option with its whole chain", () => {
+    expect(chainOptions(chain[0], chain)).toEqual(chain[0].options);
+    expect(chainOptions(chain[1], chain).map((o) => o.label)).toEqual(["Toyota › Corolla", "Ford › Focus"]);
+    // The two "Blue"s can be told apart.
+    expect(chainOptions(chain[2], chain)).toEqual([
+      { value: "blue", label: "Toyota › Corolla › Blue" },
+      { value: "blue_2", label: "Ford › Focus › Blue" },
+    ]);
+  });
+
+  it("uses the chain labels when grouping by a child field", () => {
+    const users = new Map<string, string>();
+    expect(labelFor("focus", groupSpec("custom.model", chain).labelling, users)).toBe("Ford › Focus");
+    expect(labelFor("blue_2", groupSpec("custom.color", chain).labelling, users)).toBe("Ford › Focus › Blue");
+    expect(labelFor("toyota", groupSpec("custom.make", chain).labelling, users)).toBe("Toyota");
+  });
+
+  it("falls back to the option's own label when the parent is missing", () => {
+    const orphan: ReportField = { ...chain[1], options: [{ value: "x", label: "X", parent: "gone" }] };
+    expect(chainOptions(orphan, [chain[0], orphan])[0].label).toBe("X");
+    expect(chainOptions({ ...chain[1], dependsOn: "deleted" }, chain)[0].label).toBe("Corolla");
+  });
+});
+
+describe("department filter and grouping", () => {
+  it("filters by department including sub-departments, and by no department", () => {
+    const where = render(fieldFilters({ team: ["5f0c3f3e-1111-4222-8333-944455556666", "none"] }, []));
+    expect(where.sql).toContain("t.team_id in (with recursive scope");
+    expect(where.sql).toContain("t.team_id is null");
+    expect(where.params).toContain("5f0c3f3e-1111-4222-8333-944455556666");
+  });
+  it("groups by department under a Department label", () => {
+    const spec = groupSpec("team", []);
+    expect(spec.label).toBe("Department");
+    expect(spec.labelling).toEqual({ kind: "team" });
+    expect(labelFor("abc", spec.labelling, new Map(), new Map([["abc", "IT › Network"]]))).toBe("IT › Network");
+    expect(labelFor(null, spec.labelling, new Map())).toBe("(none)");
   });
 });

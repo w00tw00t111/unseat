@@ -5,6 +5,7 @@
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, type BrowserContext, type Page } from "@playwright/test";
+import postgres from "postgres";
 
 /** Where the server under test writes email (matches e2e/serve.mjs). */
 export const OUTBOX = path.resolve(`.data/e2e-${process.env.E2E_PORT || 3100}/outbox`);
@@ -12,7 +13,32 @@ export const OUTBOX = path.resolve(`.data/e2e-${process.env.E2E_PORT || 3100}/ou
 export const ORG = { name: "Acme Robotics", supportAddress: "help@acme-robotics.example" };
 export const ADMIN = { name: "Ada Admin", email: "ada@acme-robotics.example", password: "correct-horse-battery" };
 
+// The app's own database for this run (e2e/serve.mjs names it after the port).
+// Opened on first use; idle_timeout lets the worker exit without an end() call.
+let appDb: postgres.Sql | null = null;
+function db(): postgres.Sql {
+  if (!appDb) {
+    const url = new URL(process.env.E2E_DATABASE_URL!);
+    url.pathname = `/unseat_e2e_${process.env.E2E_PORT || 3100}`;
+    appDb = postgres(url.toString(), { max: 1, idle_timeout: 1, onnotice: () => {} });
+  }
+  return appDb;
+}
+
+/**
+ * Starts the sign-in rate limits on a fresh window. The limits themselves are
+ * unchanged (10 password and 5 link sign-ins a minute per address), but every
+ * spec signs in from the same address, 127.0.0.1, so without this a sign-in
+ * would inherit the attempts of whichever specs ran in the last minute, and
+ * pass or fail depending on file order. This is test-data isolation, like
+ * giving each spec its own users.
+ */
+export async function resetSignInLimits() {
+  await db()`delete from auth_rate_limits where key like '%/sign-in/%'`;
+}
+
 export async function signIn(page: Page, email: string, password: string) {
+  await resetSignInLimits();
   await page.goto("/login");
   await page.getByLabel("Email").fill(email);
   await page.getByLabel("Password").fill(password);
@@ -79,6 +105,7 @@ export async function ensureAdmin(page: Page) {
     return;
   }
   // The helpdesk exists and we're signed out: we're on the sign-in form.
+  await resetSignInLimits();
   await page.getByLabel("Email").fill(ADMIN.email);
   await page.getByLabel("Password").fill(ADMIN.password);
   await signInButton.click();

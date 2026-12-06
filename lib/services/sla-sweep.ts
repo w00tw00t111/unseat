@@ -10,23 +10,28 @@
 // deduplicated by their idempotency key as well.
 
 import "server-only";
-import { and, asc, eq, isNull, lte, notInArray, or, sql } from "drizzle-orm";
-import { systemActor } from "@/lib/auth/actor";
+import { and, asc, eq, inArray, isNull, lte, notInArray, or, sql } from "drizzle-orm";
+import { systemActor, userActor } from "@/lib/auth/actor";
+import { canSeeTicket, loadCollaboratorIds, loadTicketAccess } from "@/lib/auth/ticket-access";
 import { getDb } from "@/lib/db/client";
-import { slaPolicies, tickets, users } from "@/lib/db/schema";
+import { slaPolicies, teams, tickets, users } from "@/lib/db/schema";
 import { writeTicketEvent } from "@/lib/events/write-ticket-event";
 import { WARNING_SHARE, type SlaTargetKind } from "@/lib/sla/clock";
 import { DEFAULT_ESCALATIONS, parsePolicy, raisedPriority, type Escalations, type Priority } from "@/lib/sla/policy";
 import { runWorkflows, type WorkflowTrigger } from "@/lib/workflows/engine";
 import { runTicketJobs } from "./intake";
-import { queueAgentNotification } from "./notifications";
+import { queueAgentNotification, type NotificationReason } from "./notifications";
 import type { Tx } from "./messages";
 import { cycleKey, loadSlaHistory } from "./sla-engine";
+import { teamLeadIds } from "./teams";
 
 export type SweepSlaInput = { now?: Date; limit?: number };
 export type SweepSlaResult = { checked: number; warned: number; breached: number; notified: number };
 
 type Stage = "warning" | "breached";
+
+/** Who gets an SLA email, and why (shown as one line in it). */
+type Recipient = { userId: string; reason: NotificationReason };
 
 type Outcome = {
   ticketId: string;
@@ -136,13 +141,15 @@ async function sweepTicket(tx: Tx, ticketId: string, now: Date): Promise<Outcome
 
     const notify = stage === "breached" ? escalations.notifyOnBreach : escalations.notifyOnWarning;
     if (notify) {
-      for (const userId of await recipients(tx, stage, ticket.assigneeId)) {
+      for (const { userId, reason } of await recipients(tx, stage, ticket)) {
         const job = await queueAgentNotification(tx, {
           userId,
           ticketId,
           ticketNumber: ticket.number,
           type: stage === "breached" ? "sla_breached" : "sla_warning",
           idempotencyKey: `sla:${ticketId}:${clock.target}:${stage}:${cycle}:${userId}`,
+          // Shown as one line in the email ("as a lead of the Network department"); not part of the key.
+          reason,
         });
         if (job) outcome.notified += 1;
       }
@@ -156,11 +163,49 @@ async function sweepTicket(tx: Tx, ticketId: string, now: Date): Promise<Outcome
   return outcome.triggers.length > 0 ? outcome : null;
 }
 
-/** Warning: the assignee, or every admin when nobody is assigned. Breach: the assignee and every admin. */
-async function recipients(tx: Tx, stage: Stage, assigneeId: string | null): Promise<string[]> {
-  if (stage === "warning" && assigneeId) return [assigneeId];
-  const admins = await tx.select({ id: users.id }).from(users).where(eq(users.role, "admin")).orderBy(asc(users.createdAt));
-  return [...new Set([...(assigneeId ? [assigneeId] : []), ...admins.map((a) => a.id)])];
+/**
+ * Who hears about a warning or breach. "Leads" are the leads of the ticket's
+ * own department only: a parent department's leads aren't added (it rolls
+ * up tickets, not escalations).
+ * - Warning, assigned: the assignee.
+ * - Warning, unassigned: the leads; every admin only when there are no leads
+ *   (or the ticket has no department), so someone always hears.
+ * - Breach: the assignee (if any), the leads and every admin.
+ * Nobody is emailed about a ticket they couldn't open.
+ */
+async function recipients(tx: Tx, stage: Stage, ticket: { id: string; teamId: string | null; assigneeId: string | null }): Promise<Recipient[]> {
+  const { assigneeId } = ticket;
+  if (stage === "warning" && assigneeId) return [{ userId: assigneeId, reason: { kind: "assignee" } }];
+
+  const staff = await tx
+    .select({ id: users.id, role: users.role })
+    .from(users)
+    .where(inArray(users.role, ["admin", "agent"]))
+    .orderBy(asc(users.createdAt));
+  const roleOf = new Map(staff.map((u) => [u.id, u.role]));
+  const admins = staff.filter((u) => u.role === "admin").map((u) => u.id);
+  // Only people who are still agents or admins.
+  const leads = (ticket.teamId ? await teamLeadIds(ticket.teamId, tx) : []).filter((id) => roleOf.has(id));
+  const [department] = ticket.teamId ? await tx.select({ name: teams.name }).from(teams).where(eq(teams.id, ticket.teamId)) : [];
+
+  // In order of the closest reason: someone who is both the assignee and a lead hears once, as the assignee.
+  const wanted: Recipient[] = [];
+  const add = (userId: string, reason: NotificationReason) => {
+    if (!wanted.some((r) => r.userId === userId)) wanted.push({ userId, reason });
+  };
+  if (stage === "breached" && assigneeId) add(assigneeId, { kind: "assignee" });
+  for (const id of leads) add(id, { kind: "department_lead", department: department?.name ?? "" });
+  if (stage === "breached" || leads.length === 0) for (const id of admins) add(id, { kind: "admin" });
+
+  const collaboratorIds = await loadCollaboratorIds(ticket.id, tx);
+  const visible: Recipient[] = [];
+  for (const recipient of wanted) {
+    const role = roleOf.get(recipient.userId);
+    if (!role) continue;
+    const access = await loadTicketAccess(userActor({ id: recipient.userId, role }), tx);
+    if (canSeeTicket(access, { teamId: ticket.teamId, assigneeId, collaboratorIds })) visible.push(recipient);
+  }
+  return visible;
 }
 
 async function escalationsFor(tx: Tx, policyId: string | null): Promise<Escalations> {

@@ -7,6 +7,7 @@
 import { aiActor } from "@/lib/auth/actor";
 import { Forbidden, NotFound, ValidationFailed } from "@/lib/errors";
 import { getSetting } from "@/lib/settings";
+import { chainDepth, optionsFor, validateChain, type ChainOption } from "@/lib/fields/chain";
 import * as kb from "@/lib/services/kb";
 import type { AnswerOutput } from "./schemas";
 
@@ -85,8 +86,12 @@ export async function assertAiReplyAllowed(input: { citedArticleIds?: string[]; 
 
 export type FieldDefForGuard = {
   key: string;
+  label: string;
   type: string;
-  options: { value: string; label: string }[];
+  /** Dependent dropdowns: the parent field's key (Make for Model). */
+  dependsOn?: string | null;
+  /** On a child field, `parent` is the parent option's value. */
+  options: ChainOption[];
   aiFillable: boolean;
   archived: boolean;
 };
@@ -98,12 +103,25 @@ export type CustomFilterResult = {
 
 const MAX_TEXT = 500;
 
-/** Converts one string from the model into a typed value, or null if invalid. */
-function coerce(def: FieldDefForGuard, raw: string): unknown | null {
+/**
+ * Converts one string from the model into a typed value, or null if invalid.
+ * `preferred` are the options to try first: for a child field, the ones under
+ * the parent's value, so a label used under several parents ("Blue" for two
+ * Models) picks the right one.
+ */
+function coerce(def: FieldDefForGuard, raw: string, preferred: ChainOption[] = []): unknown | null {
   const value = raw.trim();
   if (!value) return null;
-  const matchOption = (v: string) =>
-    def.options.find((o) => o.value.toLowerCase() === v.toLowerCase() || o.label.toLowerCase() === v.toLowerCase())?.value ?? null;
+  const sameAs = (v: string) => (a: string) => a.toLowerCase() === v.toLowerCase();
+  const matchOption = (v: string) => {
+    const is = sameAs(v);
+    return (
+      preferred.find((o) => is(o.value) || is(o.label))?.value ??
+      def.options.find((o) => is(o.value))?.value ??
+      def.options.find((o) => is(o.label))?.value ??
+      null
+    );
+  };
 
   switch (def.type) {
     case "text":
@@ -141,24 +159,70 @@ function coerce(def: FieldDefForGuard, raw: string): unknown | null {
  * Keeps only values for active fields an admin marked "AI may fill", converted
  * to the field's type. Everything else is rejected with a reason (shown in the
  * glass-box timeline). The ticket service validates again before saving.
+ *
+ * Dependent dropdowns (Make → Model → Color) are checked from the top down
+ * against `current`, the ticket's values now: a partial chain (a Make alone)
+ * is fine, and a child that doesn't sit under its parent's value is dropped
+ * with a reason, together with anything below it. `defs` must include the
+ * parents of fillable children even when those parents aren't fillable.
  */
 export function filterAiCustomValues(
   values: { key: string; value: string }[],
   defs: FieldDefForGuard[],
+  current: Record<string, unknown> = {},
 ): CustomFilterResult {
   const byKey = new Map(defs.map((d) => [d.key, d]));
+  // Parents before children, whatever order the model used (otherwise its order).
+  const ordered = [...values].sort((a, b) => chainDepth(defs, a.key) - chainDepth(defs, b.key));
   const result: CustomFilterResult = { accepted: {}, rejected: [] };
-  for (const { key, value } of values) {
+  for (const { key, value } of ordered) {
     const def = byKey.get(key);
     if (!def) {
       result.rejected.push({ key, reason: "Unknown field" });
     } else if (def.archived || !def.aiFillable) {
       result.rejected.push({ key, reason: "Field is not AI-fillable" });
     } else {
-      const typed = coerce(def, value);
+      const preferred = def.dependsOn ? optionsFor(def, defs, { ...current, ...result.accepted }) : [];
+      const typed = coerce(def, value, preferred);
       if (typed === null) result.rejected.push({ key, reason: `Invalid ${def.type} value` });
       else result.accepted[key] = typed;
     }
   }
+  const chain = validateChain(defs, result.accepted, current);
+  result.accepted = chain.accepted;
+  result.rejected.push(...chain.dropped);
   return result;
+}
+
+// ---------------------------------------------------------------------------
+// Team routing: may the AI move this ticket to the team it picked?
+// ---------------------------------------------------------------------------
+
+export type TeamForGuard = { id: string; name: string; archived?: boolean };
+
+export type TeamRoutingResult = { teamId: string | null; rejected?: string };
+
+/**
+ * The team the AI may move a ticket to, or null to leave it (with a reason
+ * when the AI asked for something it may not do). Rule 8: the team is only a
+ * ticket field. The AI picks among active teams; it never creates teams or
+ * changes membership, and a ticket a person or workflow already moved off
+ * the default team stays where they put it.
+ */
+export function filterAiTeam(
+  proposed: string | null | undefined,
+  context: { enabled: boolean; teams: TeamForGuard[]; currentTeamId: string | null; defaultTeamId: string | null },
+): TeamRoutingResult {
+  const value = proposed?.trim();
+  if (!value) return { teamId: null };
+  if (!context.enabled) return { teamId: null, rejected: "Department routing is turned off" };
+  if (context.currentTeamId && context.currentTeamId !== context.defaultTeamId) return { teamId: null, rejected: "Already routed" };
+
+  const active = context.teams.filter((t) => !t.archived);
+  // An id, or a name that only one active team has (models sometimes answer with the name).
+  const byName = active.filter((t) => t.name.toLowerCase() === value.toLowerCase());
+  const team = active.find((t) => t.id === value) ?? (byName.length === 1 ? byName[0] : undefined);
+  if (!team) return { teamId: null, rejected: "Not an active department" };
+  if (team.id === context.currentTeamId) return { teamId: null };
+  return { teamId: team.id };
 }

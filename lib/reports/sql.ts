@@ -5,6 +5,9 @@
 // fragments written here (column names, keywords) are part of the SQL itself.
 
 import { sql, type SQL } from "drizzle-orm";
+import type { Actor } from "@/lib/auth/actor";
+import { seesAllTickets, teamSubtreeSql, ticketAccessWhere } from "@/lib/auth/ticket-access";
+import { tickets } from "@/lib/db/schema";
 import { DONE_STATUSES, OPEN_STATUSES } from "@/lib/reports/metrics";
 import { ValidationFailed } from "@/lib/errors";
 import { OTHER_GROUP } from "@/lib/reports/groups";
@@ -14,9 +17,31 @@ export type ReportField = {
   key: string;
   label: string;
   type: string;
-  options: { value: string; label: string }[];
+  /** `parent` is set on a dependent field's options: the parent option's value. */
+  options: { value: string; label: string; parent?: string }[];
   archived: boolean;
+  /** For a dependent dropdown: the key of the field it depends on (Make for Model). */
+  dependsOn?: string | null;
 };
+
+/**
+ * A dependent field's options, labelled with their whole chain ("Toyota ›
+ * Corolla", and "Toyota › Corolla › Blue" a level down), so a breakdown by
+ * Model or Color reads on its own. Values don't change, only labels.
+ */
+export function chainOptions(def: ReportField, fields: ReportField[]): { value: string; label: string }[] {
+  const labelOf = (field: ReportField, value: string, depth: number): string => {
+    const option = field.options.find((o) => o.value === value);
+    if (!option) return value;
+    const parentField = field.dependsOn ? fields.find((f) => f.key === field.dependsOn) : undefined;
+    // Three levels at most (the fields service enforces it); the depth check only guards against a loop.
+    if (!parentField || option.parent === undefined || depth >= 3) return option.label;
+    if (!parentField.options.some((o) => o.value === option.parent)) return option.label;
+    return `${labelOf(parentField, option.parent, depth + 1)} › ${option.label}`;
+  };
+  if (!def.dependsOn) return def.options;
+  return def.options.map((o) => ({ value: o.value, label: labelOf(def, o.value, 0) }));
+}
 
 /** The field filters every report takes (the date range is separate). */
 export type FieldFilters = {
@@ -25,6 +50,8 @@ export type FieldFilters = {
   category?: string[];
   assigneeId?: string[];
   channel?: string[];
+  /** Department (team) ids, sub-departments included; "none" = tickets with no department. */
+  team?: string[];
   tag?: string;
   custom?: Record<string, string | string[] | number | boolean>;
 };
@@ -53,6 +80,17 @@ export const agentPublicReply = (ticketId: SQL) => sql`exists (
   where m.ticket_id = ${ticketId} and m.direction = 'out' and m.visibility = 'public' and m.author_type = 'agent')`;
 
 /**
+ * Only the tickets this person may see (their departments, plus tickets
+ * assigned to or shared with them; admins see all), as a condition on
+ * tickets aliased "t". The access rule is written for the unaliased tickets
+ * table, so it runs in a subquery on the same row.
+ */
+export function ticketScope(actor: Actor): SQL {
+  if (seesAllTickets(actor)) return sql`true`;
+  return sql`exists (select 1 from ${tickets} where ${tickets.id} = t.id and ${ticketAccessWhere(actor)})`;
+}
+
+/**
  * The field filters as one SQL condition on tickets aliased "t". Each metric
  * applies the date range to its own timestamp (see lib/reports/metrics.ts).
  */
@@ -63,6 +101,14 @@ export function fieldFilters(f: FieldFilters, fields: ReportField[]): SQL {
   if (f.category?.length) parts.push(sql`t.category = any(${textArray(f.category)})`);
   if (f.channel?.length) parts.push(sql`t.channel = any(${textArray(f.channel)})`);
   if (f.tag) parts.push(sql`${f.tag.toLowerCase()} = any(t.tags)`);
+  if (f.team?.length) {
+    // A department includes its sub-departments.
+    const ids = f.team.filter((id) => id !== "none");
+    const either: SQL[] = [];
+    if (ids.length) either.push(sql`t.team_id in ${teamSubtreeSql(ids)}`);
+    if (f.team.includes("none")) either.push(sql`t.team_id is null`);
+    parts.push(sql`(${sql.join(either, sql` or `)})`);
+  }
   if (f.assigneeId?.length) {
     const ids = f.assigneeId.filter((id) => id !== "none");
     const either: SQL[] = [];
@@ -89,13 +135,14 @@ export function fieldFilters(f: FieldFilters, fields: ReportField[]): SQL {
 // ---------------------------------------------------------------------------
 
 /** Built-in fields the reports can group by; custom fields are "custom.<key>". */
-export const BUILT_IN_GROUPS = ["status", "priority", "category", "assignee", "channel", "tag"] as const;
+export const BUILT_IN_GROUPS = ["status", "priority", "category", "assignee", "team", "channel", "tag"] as const;
 
 export const BUILT_IN_GROUP_LABELS: Record<(typeof BUILT_IN_GROUPS)[number], string> = {
   status: "Status",
   priority: "Priority",
   category: "Category",
   assignee: "Assignee",
+  team: "Department",
   channel: "Channel",
   tag: "Tag",
 };
@@ -109,6 +156,7 @@ export type GroupLabelling =
   | { kind: "title" } // status, priority, channel: "pending" → "Pending"
   | { kind: "raw" }
   | { kind: "user"; emptyLabel: string } // assignee and agent fields: user id → name
+  | { kind: "team" } // department id → "IT › Network"
   | { kind: "options"; options: { value: string; label: string }[] }
   | { kind: "checkbox" }
   | { kind: "month" }; // date fields, grouped by month: "2026-11" → "Nov 2026"
@@ -118,6 +166,8 @@ export type GroupSpec = {
   source: SQL;
   label: string;
   labelling: GroupLabelling;
+  /** Set when one ticket can count in several rows, so the rows add up to more than the total. */
+  note?: string;
 };
 
 /** The SQL and labels for grouping tickets by any field (Rule 7). */
@@ -129,6 +179,21 @@ export function groupSpec(groupBy: string, fields: ReportField[]): GroupSpec {
       source: sql`unnest(case when cardinality(t.tags) > 0 then t.tags else array[null]::text[] end) grp(g)`,
       label: BUILT_IN_GROUP_LABELS.tag,
       labelling: { kind: "raw" },
+    };
+  }
+  if (groupBy === "team") {
+    return {
+      // A ticket counts under its department and every department above it,
+      // so "IT" includes "IT › Network". No department counts as "(none)".
+      // UNION (not UNION ALL) stops the walk even if the tree had a loop.
+      source: sql`(with recursive up(id) as (
+          select t.team_id
+          union
+          select tm.parent_id from teams tm join up on tm.id = up.id where tm.parent_id is not null
+        ) select id::text from up) grp(g)`,
+      label: BUILT_IN_GROUP_LABELS.team,
+      labelling: { kind: "team" },
+      note: "A ticket counts under its department and each parent department, so the rows add up to more than the total.",
     };
   }
   if (groupBy === "assignee") {
@@ -171,7 +236,7 @@ export function groupSpec(groupBy: string, fields: ReportField[]): GroupSpec {
         return {
           source: sql`(select t.custom ->> ${key}) grp(g)`,
           label: def.label,
-          labelling: def.options.length ? { kind: "options", options: def.options } : { kind: "raw" },
+          labelling: def.options.length ? { kind: "options", options: chainOptions(def, fields) } : { kind: "raw" },
         };
     }
   }
@@ -193,7 +258,7 @@ export function groupValue(keep?: { values: string[]; includeNull: boolean }): S
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** The label for one group value. `users` maps user ids to names. */
-export function labelFor(value: string | null, labelling: GroupLabelling, users: Map<string, string>): string {
+export function labelFor(value: string | null, labelling: GroupLabelling, users: Map<string, string>, teams: Map<string, string> = new Map()): string {
   if (labelling.kind === "none") return "All tickets";
   if (value === OTHER_GROUP) return "Other";
   if (value === null) return labelling.kind === "user" ? labelling.emptyLabel : "(none)";
@@ -202,6 +267,8 @@ export function labelFor(value: string | null, labelling: GroupLabelling, users:
       return value.charAt(0).toUpperCase() + value.slice(1);
     case "user":
       return users.get(value) ?? "Unknown user";
+    case "team":
+      return teams.get(value) ?? "Unknown department";
     case "options":
       return labelling.options.find((o) => o.value === value)?.label ?? value;
     case "checkbox":

@@ -48,7 +48,12 @@ export function ReportView({ result, size = "regular" }: { result: RunReportResu
   if (result.kind === "grouped") {
     if (result.groups.length === 0) return <Empty />;
     if (chart === "table") return <GroupTable result={result} />;
-    return <RankedBars groups={result.groups} unit={unit} label={label} />;
+    return (
+      <>
+        <RankedBars groups={result.groups} unit={unit} label={label} />
+        {result.groupNote && <p className="mt-2 text-[0.75rem] text-muted-foreground">{result.groupNote}</p>}
+      </>
+    );
   }
 
   // Over time.
@@ -95,6 +100,7 @@ function GroupTable({ result }: { result: RunReportResult }) {
           </tr>
         </tfoot>
       </table>
+      {result.groupNote && <p className="mt-2 text-[0.75rem] text-muted-foreground">{result.groupNote}</p>}
     </div>
   );
 }

@@ -57,7 +57,7 @@ export async function deleteReportAction(id: string) {
 export async function setReportVisibilityAction(id: string, visibility: "private" | "shared") {
   const { actor } = await requireStaff();
   return attempt(
-    (r: saved.SavedReportDto) => (visibility === "shared" ? `Shared "${r.name}" with the team` : `"${r.name}" is private to ${r.createdBy.name} again`),
+    (r: saved.SavedReportDto) => (visibility === "shared" ? `Shared "${r.name}" with everyone` : `"${r.name}" is private to ${r.createdBy.name} again`),
     () => saved.setReportVisibility(actor, { id, visibility }),
   );
 }
@@ -99,7 +99,7 @@ export async function deleteDashboardAction(id: string) {
 export async function setDashboardVisibilityAction(id: string, visibility: "private" | "shared") {
   const { actor } = await requireStaff();
   return attempt(
-    (d: saved.DashboardDto) => (visibility === "shared" ? `Shared "${d.name}" with the team` : `"${d.name}" is private to ${d.createdBy.name} again`),
+    (d: saved.DashboardDto) => (visibility === "shared" ? `Shared "${d.name}" with everyone` : `"${d.name}" is private to ${d.createdBy.name} again`),
     () => saved.setDashboardVisibility(actor, { id, visibility }),
   );
 }

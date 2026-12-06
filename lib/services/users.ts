@@ -12,11 +12,12 @@ import { CREDENTIAL_PROVIDER, getAuth, hashPassword, verifyPassword } from "@/li
 import { canSendAuthEmail } from "@/lib/auth/auth-email";
 import { assertCan } from "@/lib/auth/can";
 import { getDb, type Db } from "@/lib/db/client";
-import { accounts, sessions, users } from "@/lib/db/schema";
+import { accounts, sessions, teamMembers, users } from "@/lib/db/schema";
 import { USER_ROLES } from "@/lib/db/schema/enums";
 import { Conflict, Forbidden, NotFound, ValidationFailed } from "@/lib/errors";
 import { writeAdminEvent } from "@/lib/settings";
 import { PageInput, parseInput, type Page } from "./shared";
+import { joinTeams, teamIdsOfUser } from "./teams";
 
 type Role = (typeof USER_ROLES)[number];
 
@@ -43,6 +44,8 @@ export const InviteUserInput = z.object({
   role: z.enum(["admin", "agent"]),
   /** Optional: lets them sign in with a password when email isn't set up. */
   temporaryPassword: PasswordSchema.optional(),
+  /** Teams to join. Left out: the default team, so they can see tickets straight away. */
+  teamIds: z.array(z.uuid()).max(100).optional(),
 });
 
 export const ChangeRoleInput = z.object({
@@ -175,6 +178,7 @@ export async function invite(actor: Actor, input: z.input<typeof InviteUserInput
       [row] = await tx.insert(users).values({ email: data.email, name: data.name, role: data.role }).returning(userColumns);
     }
     if (passwordHash) await savePasswordHash(tx, row.id, passwordHash);
+    await joinTeams(tx, actor, row.id, data.teamIds);
 
     await writeAdminEvent(tx, actor, {
       type: "user_invited",
@@ -232,6 +236,10 @@ export async function changeRole(actor: Actor, input: z.input<typeof ChangeRoleI
     }
 
     const [after] = await tx.update(users).set({ role }).where(eq(users.id, userId)).returning(userColumns);
+    // A requester joining the staff starts in the default team, or they'd see no tickets at all.
+    if (before.role === "requester" && (await teamIdsOfUser(userId, tx)).length === 0) await joinTeams(tx, actor, userId, undefined);
+    // Requesters aren't in teams.
+    if (role === "requester") await tx.delete(teamMembers).where(eq(teamMembers.userId, userId));
     // Losing access ends every session at once, not when the cookie expires.
     if (role === "requester") await tx.delete(sessions).where(eq(sessions.userId, userId));
 

@@ -35,6 +35,8 @@ export type AiSettingsView = {
   model: string | null;
   autoSend: boolean;
   autoSendThreshold: number;
+  /** The AI may move a new ticket to one of the active teams. */
+  routeToTeam: boolean;
   /** Last 4 characters of the stored key, or null when no key is saved. */
   keyLast4: string | null;
   /** Stored prices merged over the defaults, USD per million tokens. */
@@ -50,6 +52,8 @@ export const SaveAiSettingsInput = z.object({
   model: z.string().trim().max(100).nullable(),
   autoSend: z.boolean(),
   autoSendThreshold: z.number().min(0).max(1),
+  /** Left out (an older form): keep what's saved. */
+  routeToTeam: z.boolean().optional(),
   /** A new key to store. Leave empty to keep the saved key. */
   apiKey: z.string().trim().max(500).optional(),
   removeKey: z.boolean().default(false),
@@ -78,6 +82,7 @@ function toView(value: StoredAi): AiSettingsView {
     model: value.model,
     autoSend: value.autoSend,
     autoSendThreshold: value.autoSendThreshold,
+    routeToTeam: value.routeToTeam ?? false,
     keyLast4: value.apiKey?.last4 ?? null,
     prices: { ...DEFAULT_PRICES, ...storedPrices(value) },
     mockActive: mockRequested(),
@@ -106,6 +111,7 @@ export async function saveAiSettings(actor: Actor, input: z.input<typeof SaveAiS
     model: provider ? data.model || PROVIDER_INFO[provider].defaultModel : null,
     autoSend: data.autoSend,
     autoSendThreshold: data.autoSendThreshold,
+    routeToTeam: data.routeToTeam ?? before.routeToTeam ?? false,
     apiKey,
     // Only prices that differ from the defaults are stored.
     prices: Object.fromEntries(
@@ -122,6 +128,7 @@ export async function saveAiSettings(actor: Actor, input: z.input<typeof SaveAiS
     model: v.model,
     autoSend: v.autoSend,
     autoSendThreshold: v.autoSendThreshold,
+    routeToTeam: v.routeToTeam ?? false,
   });
   await getDb().transaction(async (tx) => {
     await setSetting("ai", after as StoredAi, tx);
@@ -227,6 +234,11 @@ export async function getAiStatus(): Promise<{ connected: boolean; provider: str
   } catch {
     return { connected: false, provider: null, model: null, mock: false };
   }
+}
+
+/** Whether an admin lets the AI move tickets to a team (off by default). */
+export async function getTeamRoutingSetting(): Promise<boolean> {
+  return (await getSetting("ai")).routeToTeam ?? false;
 }
 
 export async function getAutoSendSettings(): Promise<{ autoSend: boolean; threshold: number }> {

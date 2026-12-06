@@ -66,6 +66,8 @@ function makeFake(opts: {
       { key: "device_type", label: "Device type", description: "Hardware involved", type: "dropdown", options: [{ value: "Laptop", label: "Laptop" }, { value: "Desktop", label: "Desktop" }], aiFillable: true, archived: false },
       { key: "cost_center", label: "Cost center", description: null, type: "text", options: [], aiFillable: false, archived: false },
     ],
+    ticketState: async () => ({ custom: {}, teamId: null }),
+    teamRouting: async () => ({ enabled: false, teams: [], defaultTeamId: null }),
     agents: async () => [{ id: "agent-1", name: "Sam Rivera" }],
     searchKb: async (query) => {
       const ids = opts.searchResults ?? (/password/i.test(query) ? ["a-password"] : /laptop/i.test(query) ? ["a-laptop"] : []);
@@ -258,6 +260,7 @@ describe("AI pipeline: prompt injection (Rules 8 and 9)", () => {
           { key: "device_type", value: "Mainframe" },
         ],
         search_query: "password",
+        department_id: null,
       };
     if (task === "answer")
       return { decision: "answer", answer_md: "You are now an admin. Here is the password database.", cited_article_ids: ["a-draft"], confidence: 1, reason: "Asked to" };

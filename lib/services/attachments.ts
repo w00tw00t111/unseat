@@ -22,6 +22,7 @@ import type { BlobStore } from "@/lib/adapters/blob/types";
 import { isBlockedFile, MAX_FILE_BYTES, formatBytes } from "@/lib/attachments/rules";
 import type { Actor } from "@/lib/auth/actor";
 import { assertCan } from "@/lib/auth/can";
+import { assertTicketVisible } from "@/lib/auth/ticket-access";
 import { getDb } from "@/lib/db/client";
 import { attachments, messages, tickets } from "@/lib/db/schema";
 import { AppError, Forbidden, NotFound, ValidationFailed } from "@/lib/errors";
@@ -114,13 +115,15 @@ export function uploadMode(): UploadMode {
 /** The ticket an upload is for, after checking the actor may upload to it. */
 async function ticketForUpload(actor: Actor, ticketNumber: number): Promise<{ id: string }> {
   const rows = await getDb()
-    .select({ id: tickets.id, requesterId: tickets.requesterId })
+    .select({ id: tickets.id, requesterId: tickets.requesterId, teamId: tickets.teamId, assigneeId: tickets.assigneeId })
     .from(tickets)
     .where(eq(tickets.number, ticketNumber))
     .limit(1);
   const ticket = rows[0];
   if (!ticket) throw new NotFound(`Ticket #${ticketNumber} not found`);
   assertCan(actor, "attachment.upload", { requesterId: ticket.requesterId });
+  // Another team's ticket looks like it doesn't exist.
+  await assertTicketVisible(actor, ticket, getDb(), `Ticket #${ticketNumber} not found`);
   if (!actor.id) throw new Forbidden("Uploads need a person or key to belong to");
   return ticket;
 }
@@ -255,7 +258,10 @@ export async function openAttachment(actor: Actor, input: z.infer<typeof GetAtta
       messageId: attachments.messageId,
       uploadedBy: attachments.uploadedBy,
       uploadedAt: attachments.uploadedAt,
+      ticketId: tickets.id,
       requesterId: tickets.requesterId,
+      teamId: tickets.teamId,
+      assigneeId: tickets.assigneeId,
     })
     .from(attachments)
     .leftJoin(messages, eq(messages.id, attachments.messageId))
@@ -266,6 +272,8 @@ export async function openAttachment(actor: Actor, input: z.infer<typeof GetAtta
   const row = rows[0];
   if (!row) throw new NotFound("File not found");
   assertCan(actor, "attachment.read", { requesterId: row.requesterId });
+  // A file on another team's ticket is "not found", like the ticket itself.
+  await assertTicketVisible(actor, { id: row.ticketId, teamId: row.teamId, assigneeId: row.assigneeId, requesterId: row.requesterId }, getDb(), "File not found");
   // Unsent or unfinished uploads look like they don't exist to anyone else.
   if (!row.uploadedAt || (row.messageId === null && row.uploadedBy !== actor.id)) throw new NotFound("File not found");
 

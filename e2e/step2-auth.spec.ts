@@ -40,8 +40,12 @@ test("setup creates the first admin, and /setup closes afterwards", async ({ pag
   await expect(page).not.toHaveURL(/\/setup/);
 });
 
-test("sign out, then a wrong password is refused and the right one works", async ({ page }) => {
-  await ensureAdmin(page);
+test("sign out, then a wrong password is refused and the right one works", async ({ browser }) => {
+  // A browser of its own, signed in by password: signing out ends only this
+  // session, so the admin session the other specs share (fixtures.ts) survives.
+  const page = await (await browser.newContext()).newPage();
+  await signIn(page, ADMIN.email, ADMIN.password);
+  await expect(page).toHaveURL(/\/tickets/);
   await page.goto("/tickets");
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/\/login/);
@@ -60,6 +64,7 @@ test("sign out, then a wrong password is refused and the right one works", async
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   // Back where the redirect said they were going.
   await expect(page).toHaveURL(/\/tickets$/);
+  await page.context().close();
 });
 
 test("an invited agent signs in with a one-time link from email", async ({ page, browser }) => {

@@ -27,7 +27,7 @@ import { cn } from "@/lib/utils";
 
 const BUTTON = "h-11 sm:h-8";
 type Status = { tone: "error" | "success"; text: string } | null;
-type Options = { fields: ReportField[]; assignees: { id: string; name: string }[]; categories: string[] };
+type Options = { fields: ReportField[]; assignees: { id: string; name: string }[]; categories: string[]; teams: { id: string; label: string }[] };
 
 const REFRESH = [30, 60, 120, 300, 600];
 const refreshLabel = (s: number) => (s < 60 ? `Every ${s} seconds` : s === 60 ? "Every minute" : `Every ${s / 60} minutes`);
@@ -54,7 +54,7 @@ export function WallboardsManager({ boards, options }: { boards: WallboardDto[];
         <div>
           <h1 className="text-2xl">Wallboards</h1>
           <p className="mt-1 max-w-2xl text-[0.85rem] text-muted-foreground">
-            A live screen for the office TV. Each wallboard has a secret link that works without signing in, so it shows team totals only: no ticket subjects or names.
+            A live screen for the office TV. Each wallboard has a secret link that works without signing in, so it shows totals only: no ticket subjects or names.
           </p>
         </div>
         <Button type="button" className="press h-11 sm:h-9" onClick={() => setEditing("new")}>
@@ -194,7 +194,15 @@ function BoardDialog({
   const [filters, setFilters] = useState<FieldFilters>(board?.filters ?? {});
   const [error, setError] = useState<{ message: string; issues: Record<string, string> } | null>(null);
   // Status isn't offered: each number decides which tickets count (open, resolved today...).
-  const defs = filterDefs(options.fields, options.assignees, options.categories).filter((d) => d.key !== "status");
+  // Departments get their own picker below.
+  const defs = filterDefs(options.fields, options.assignees, options.categories).filter((d) => d.key !== "status" && d.key !== "team");
+  const chosenTeams = filters.team ?? [];
+  const toggleTeam = (id: string, on: boolean) =>
+    setFilters((f) => {
+      const team = options.teams.map((t) => t.id).filter((t) => (t === id ? on : (f.team ?? []).includes(t)));
+      const { team: _old, ...rest } = f; // eslint-disable-line @typescript-eslint/no-unused-vars
+      return team.length ? { ...rest, team } : rest;
+    });
 
   const toggle = (kind: WallboardTileKind, on: boolean) =>
     // Keep the standard order, so boards read the same way.
@@ -228,7 +236,7 @@ function BoardDialog({
             <DialogDescription>{board ? "The screen picks up changes at its next refresh. The link stays the same." : "You'll get its link next. Open it on the TV."}</DialogDescription>
           </DialogHeader>
           <Field label="Name" htmlFor="wallboard-name" error={error?.issues.name}>
-            <Input id="wallboard-name" name="name" defaultValue={board?.name ?? ""} placeholder="Support team TV" required maxLength={120} autoFocus />
+            <Input id="wallboard-name" name="name" defaultValue={board?.name ?? ""} placeholder="Service desk TV" required maxLength={120} autoFocus />
           </Field>
 
           <fieldset className="grid gap-2">
@@ -246,6 +254,24 @@ function BoardDialog({
             </div>
             {error?.issues.tiles && <p className="text-[0.8rem] text-destructive">{error.issues.tiles}</p>}
           </fieldset>
+
+          {options.teams.length > 0 && (
+            <fieldset className="grid gap-2">
+              <legend className="mb-1 text-[0.82rem]">Departments</legend>
+              <div className="grid max-h-48 gap-x-4 gap-y-1 overflow-y-auto sm:grid-cols-2">
+                {options.teams.map((t) => (
+                  <label key={t.id} className="flex min-h-11 items-center gap-2.5 text-[0.85rem] sm:min-h-8">
+                    <Checkbox checked={chosenTeams.includes(t.id)} onCheckedChange={(on) => toggleTeam(t.id, on)} />
+                    <span className="min-w-0 break-words">{t.label}</span>
+                  </label>
+                ))}
+              </div>
+              <p className="text-[0.75rem] text-muted-foreground">
+                {chosenTeams.length === 0 ? "None ticked: the screen counts every department." : "A department includes the ones under it."} A TV has no one signed in, so this decides what it shows.
+              </p>
+              {error?.issues.team && <p className="text-[0.8rem] text-destructive">{error.issues.team}</p>}
+            </fieldset>
+          )}
 
           <fieldset className="grid gap-2">
             <legend className="mb-1 text-[0.82rem]">Only count tickets where</legend>
@@ -276,7 +302,7 @@ function BoardDialog({
             </Field>
           </div>
 
-          {error && !error.issues.name && !error.issues.tiles && (
+          {error && !error.issues.name && !error.issues.tiles && !error.issues.team && (
             <p role="alert" className="text-[0.8rem] text-destructive">
               {error.message}
             </p>

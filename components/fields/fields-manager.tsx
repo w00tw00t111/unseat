@@ -139,6 +139,11 @@ export function FieldsManager({ fields }: { fields: FieldDefinitionDto[] }) {
                       </span>
                     ))}
                   </p>
+                  {field.dependsOn && (
+                    <p className="mt-0.5 text-[0.78rem] text-muted-foreground">
+                      <span aria-hidden>↳ </span>depends on {fields.find((f) => f.key === field.dependsOn)?.label ?? field.dependsOn}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex shrink-0 items-center">
@@ -217,6 +222,7 @@ export function FieldsManager({ fields }: { fields: FieldDefinitionDto[] }) {
       <FieldDialog
         key={dialogKey}
         field={editing}
+        fields={active}
         open={dialogOpen}
         onOpenChange={setDialogOpen}
         onDone={(message) => setStatus({ ok: true, text: message })}

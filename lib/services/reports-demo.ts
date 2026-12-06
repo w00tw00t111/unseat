@@ -20,6 +20,7 @@ import { aiRuns, fieldDefinitions, messages, tickets, users } from "@/lib/db/sch
 import { writeTicketEvent } from "@/lib/events/write-ticket-event";
 import type { Tx } from "./messages";
 import { syncSla } from "./sla-engine";
+import { defaultTeamId } from "./teams";
 
 /** Every seeded ticket carries this tag, which is also how a second run knows to do nothing. */
 export const DEMO_HISTORY_TAG = "demo-history";
@@ -170,6 +171,9 @@ export async function seedDemoHistory(actor: Actor): Promise<{ created: number }
     const idOf = (email: string) => people.find((p) => p.email === email)!.id;
     const agentIds = AGENTS.map((a) => idOf(a.email));
 
+    // The default department, where real email lands, so agents in it see these tickets too.
+    const teamId = await defaultTeamId(tx);
+
     const totalWeight = KINDS.reduce((s, k) => s + k.weight, 0);
     const pickKind = () => {
       let r = rand() * totalWeight;
@@ -218,6 +222,7 @@ export async function seedDemoHistory(actor: Actor): Promise<{ created: number }
           tags: [DEMO_HISTORY_TAG],
           requesterId: idOf(requester.email),
           assigneeId: assignee,
+          teamId,
           channel: "email",
           summary: null,
           aiState: "done",

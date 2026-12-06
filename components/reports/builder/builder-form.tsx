@@ -45,6 +45,8 @@ export type BuilderOptions = {
   fields: ReportField[];
   assignees: { id: string; name: string }[];
   categories: string[];
+  /** Departments the person can see, labelled "IT › Network". */
+  teams: { id: string; label: string }[];
   groupOptions: { value: string; label: string }[];
 };
 
@@ -204,7 +206,7 @@ export function BuilderForm({
           <FilterEditor
             value={(def.filters ?? {}) as FieldFilters}
             onChange={(filters) => update({ filters: filters as ReportDefinitionInput["filters"] })}
-            defs={filterDefs(options.fields, options.assignees, options.categories)}
+            defs={filterDefs(options.fields, options.assignees, options.categories, options.teams)}
           />
           {issues.filters && <p className="text-[0.75rem] text-destructive">{issues.filters}</p>}
         </fieldset>

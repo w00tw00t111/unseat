@@ -33,7 +33,9 @@ export const adminEvents = pgTable(
   (t) => [index("admin_events_created_at_idx").on(t.createdAt)],
 );
 
-export type FieldOption = { value: string; label: string };
+// `parent` is set only on a dependent field's options: the value of the
+// parent field's option this one sits under (Make "toyota" -> Model "corolla").
+export type FieldOption = { value: string; label: string; parent?: string };
 
 // Custom field definitions. Archive, never hard-delete: old tickets and
 // reports still need to read archived fields.
@@ -49,6 +51,9 @@ export const fieldDefinitions = pgTable(
     description: text("description"),
     type: text("type", { enum: FIELD_TYPES }).notNull(),
     options: jsonb("options").$type<FieldOption[]>().notNull().default([]),
+    // Dependent dropdowns: the `key` of the parent dropdown field, set at
+    // creation and never changed. At most three levels (enforced in the service).
+    dependsOn: text("depends_on"),
     requiredForAgents: boolean("required_for_agents").notNull().default(false),
     requiredToResolve: boolean("required_to_resolve").notNull().default(false),
     visibleToRequester: boolean("visible_to_requester").notNull().default(false),

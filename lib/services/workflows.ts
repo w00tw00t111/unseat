@@ -36,10 +36,12 @@ import {
   type FieldInfo,
   type TicketFacts,
 } from "@/lib/workflows/conditions";
+import { slaStatusOf } from "@/lib/workflows/sla-status";
 import { validateActions, WorkflowRuleSchema, type WorkflowAction, type WorkflowTrigger } from "@/lib/workflows/rule";
 import type { TemplateContext } from "@/lib/workflows/template";
 import { getSupportSender, type DbOrTx } from "./messages";
 import { parseInput } from "./shared";
+import { loadTeamNodes } from "./teams";
 
 /**
  * run_ai_step queues an "ai.step" job (lib/ai/step-job.ts). Kept as a
@@ -117,7 +119,8 @@ function toCustomDef(row: FieldDefRow): CustomFieldDef & FieldDefForSchema {
 
 /** Built-in fields plus every custom ticket field, typed for comparison. */
 export async function loadFieldCatalog(db: DbOrTx = getDb()): Promise<FieldCatalog> {
-  return buildFieldCatalog((await ticketFieldDefs(db)).map(toCustomDef));
+  const [defs, teamNodes] = await Promise.all([ticketFieldDefs(db), loadTeamNodes(db)]);
+  return buildFieldCatalog(defs.map(toCustomDef), teamNodes);
 }
 
 const requesters = alias(users, "requesters");
@@ -132,15 +135,23 @@ const factColumns = {
   category: tickets.category,
   tags: tickets.tags,
   assigneeId: tickets.assigneeId,
+  teamId: tickets.teamId,
   channel: tickets.channel,
   summary: tickets.summary,
   aiState: tickets.aiState,
   resolvedBy: tickets.resolvedBy,
   createdAt: tickets.createdAt,
+  updatedAt: tickets.updatedAt,
   firstResponseAt: tickets.firstResponseAt,
   resolvedAt: tickets.resolvedAt,
   firstResponseBreached: tickets.firstResponseBreached,
   resolutionBreached: tickets.resolutionBreached,
+  // For the "SLA" pseudo-field (lib/workflows/sla-status.ts).
+  firstResponseDueAt: tickets.firstResponseDueAt,
+  firstResponseWarnAt: tickets.firstResponseWarnAt,
+  resolutionDueAt: tickets.resolutionDueAt,
+  resolutionWarnAt: tickets.resolutionWarnAt,
+  slaPausedAt: tickets.slaPausedAt,
   custom: tickets.custom,
   requesterEmail: requesters.email,
   requesterName: requesters.name,
@@ -152,8 +163,11 @@ function factsQuery(db: DbOrTx) {
 
 type FactRow = Awaited<ReturnType<typeof factsQuery>>[number];
 
-/** One ticket row as condition values. Keys match BUILTIN_FIELDS and "custom.<key>". */
-function factValues(row: FactRow): Record<string, unknown> {
+/**
+ * One ticket row as condition values. Keys match BUILTIN_FIELDS and
+ * "custom.<key>". `now` is when the SLA status is read.
+ */
+function factValues(row: FactRow, now: Date = new Date()): Record<string, unknown> {
   const values: Record<string, unknown> = {
     subject: row.subject,
     status: row.status,
@@ -161,6 +175,7 @@ function factValues(row: FactRow): Record<string, unknown> {
     category: row.category,
     tags: row.tags,
     assignee: row.assigneeId,
+    team: row.teamId,
     requester_email: row.requesterEmail,
     requester_name: row.requesterName,
     channel: row.channel,
@@ -168,10 +183,12 @@ function factValues(row: FactRow): Record<string, unknown> {
     ai_state: row.aiState,
     resolved_by: row.resolvedBy,
     created_at: row.createdAt?.toISOString() ?? null,
+    updated_at: row.updatedAt?.toISOString() ?? null,
     first_response_at: row.firstResponseAt?.toISOString() ?? null,
     resolved_at: row.resolvedAt?.toISOString() ?? null,
     first_response_breached: row.firstResponseBreached,
     resolution_breached: row.resolutionBreached,
+    sla_status: slaStatusOf(row, now),
   };
   for (const [key, value] of Object.entries(row.custom ?? {})) values[`custom.${key}`] = value;
   return values;
@@ -187,6 +204,15 @@ export async function loadTicketFacts(ticketId: string, db: DbOrTx = getDb()): P
   const [[row], catalog] = await Promise.all([factsQuery(db).where(eq(tickets.id, ticketId)), loadFieldCatalog(db)]);
   if (!row) throw new NotFound("Ticket not found");
   return { values: factValues(row), catalog };
+}
+
+/**
+ * Every ticket's values at one moment, keyed by ticket id. Internal: only the
+ * test that checks the SQL conditions against the JS ones uses it.
+ */
+export async function loadAllTicketFacts(now: Date, db: DbOrTx = getDb()): Promise<Map<string, TicketFacts>> {
+  const [rows, catalog] = await Promise.all([factsQuery(db), loadFieldCatalog(db)]);
+  return new Map(rows.map((row) => [row.id, { values: factValues(row, now), catalog }]));
 }
 
 // ---------------------------------------------------------------------------
@@ -243,8 +269,9 @@ export async function get(actor: Actor, input: z.input<typeof GetWorkflowInput>)
 export async function catalog(actor: Actor): Promise<WorkflowCatalog> {
   assertCan(actor, "workflows.manage");
   const db = getDb();
-  const [defs, agents] = await Promise.all([
+  const [defs, teamNodes, agents] = await Promise.all([
     ticketFieldDefs(db),
+    loadTeamNodes(db),
     db
       .select({ id: users.id, name: users.name, email: users.email })
       .from(users)
@@ -252,9 +279,10 @@ export async function catalog(actor: Actor): Promise<WorkflowCatalog> {
       .orderBy(asc(users.name)),
   ]);
   const active = defs.filter((d) => d.archivedAt === null).map(toCustomDef);
-  const all = buildFieldCatalog(active);
+  const all = buildFieldCatalog(active, teamNodes);
   return {
-    fields: [...BUILTIN_FIELDS, ...active.map((d) => all[`custom.${d.key}`])],
+    // From the catalog, so the department field carries its options.
+    fields: [...BUILTIN_FIELDS.map((f) => all[f.field]), ...active.map((d) => all[`custom.${d.key}`])],
     customFields: active,
     agents,
     aiStepAvailable: AI_STEP_ACTION_AVAILABLE,
@@ -277,10 +305,17 @@ export async function enabledRulesFor(trigger: WorkflowTrigger, db: DbOrTx = get
 
 /** Every problem with a rule, keyed like "conditions.all.0" or "actions.1". */
 async function ruleIssues(db: DbOrTx, rule: z.infer<typeof WorkflowRuleSchema>): Promise<Record<string, string>> {
-  const defs = (await ticketFieldDefs(db)).map(toCustomDef);
+  const [rawDefs, teamNodes] = await Promise.all([ticketFieldDefs(db), loadTeamNodes(db)]);
+  const defs = rawDefs.map(toCustomDef);
   const issues: Record<string, string> = {};
-  for (const issue of validateConditions(rule.conditions, buildFieldCatalog(defs))) issues[`conditions.${issue.path}`] = issue.message;
+  for (const issue of validateConditions(rule.conditions, buildFieldCatalog(defs, teamNodes))) issues[`conditions.${issue.path}`] = issue.message;
   for (const issue of validateActions(rule.actions, defs)) issues[issue.path] = issue.message;
+  const active = new Set(teamNodes.filter((t) => !t.archived).map((t) => t.id.toLowerCase()));
+  rule.actions.forEach((action, index) => {
+    if (action.type === "set_field" && action.field === "team" && typeof action.value === "string" && !active.has(action.value.toLowerCase())) {
+      issues[`actions.${index}`] ??= "That department doesn't exist or is archived.";
+    }
+  });
 
   const agentIds = rule.actions.flatMap((a) => (a.type === "assign" ? [a.agent_id] : []));
   if (agentIds.length) {

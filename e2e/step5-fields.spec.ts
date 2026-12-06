@@ -13,6 +13,12 @@ const FIELD = { label: "Office", key: "office", options: ["London", "Berlin", "R
 
 test.describe.configure({ mode: "serial" });
 
+/** The filters in the inbox URL (?q= is base64url JSON conditions). */
+function filtersIn(url: string): unknown {
+  const q = new URL(url).searchParams.get("q");
+  return q ? JSON.parse(Buffer.from(q, "base64url").toString("utf8")) : null;
+}
+
 async function sendEmail(page: Page, email: { from: { address: string; name: string }; subject: string; text: string }) {
   const response = await page.request.post("/api/dev/inbound", { data: { ...email, to: ORG.supportAddress } });
   expect(response.ok(), await response.text()).toBe(true);
@@ -106,13 +112,13 @@ test("an admin adds a dropdown field, a ticket uses it, and the inbox filters by
   // The inbox filter for the new field.
   await page.goto("/tickets?view=all");
   await page.getByRole("combobox", { name: FIELD.label, exact: true }).selectOption({ label: "Berlin" });
-  await expect(page).toHaveURL(new RegExp(`cf\\.${FIELD.key}=berlin`));
+  await expect.poll(() => filtersIn(page.url())).toEqual({ all: [{ field: `custom.${FIELD.key}`, op: "eq", value: "berlin" }] });
   const tickets = page.getByRole("list", { name: "Tickets" });
   await expect(tickets.getByRole("link", { name: new RegExp(`Badge reader at the door is dead ${stamp}`) })).toBeVisible();
   await expect(tickets.getByRole("link", { name: new RegExp(`Projector in room 4 has no signal ${stamp}`) })).toHaveCount(0);
 
   await page.getByRole("combobox", { name: FIELD.label, exact: true }).selectOption({ label: "London" });
-  await expect(page).toHaveURL(new RegExp(`cf\\.${FIELD.key}=london`));
+  await expect.poll(() => filtersIn(page.url())).toEqual({ all: [{ field: `custom.${FIELD.key}`, op: "eq", value: "london" }] });
   await expect(tickets.getByRole("link", { name: new RegExp(`Projector in room 4 has no signal ${stamp}`) })).toBeVisible();
   await expect(tickets.getByRole("link", { name: new RegExp(`Badge reader at the door is dead ${stamp}`) })).toHaveCount(0);
 });

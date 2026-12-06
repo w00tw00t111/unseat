@@ -70,6 +70,40 @@ describe("can()", () => {
   });
 });
 
+describe("can(): saved ticket views", () => {
+  const otherAgent = userActor({ id: "u-agent-2", role: "agent" });
+  const apiKey: Actor = { type: "api_key", id: "k-1", role: null, scopes: ["tickets:read", "tickets:write"] };
+
+  it("lets any agent or admin make a private view, and only its creator see or change it", () => {
+    for (const actor of [agent, admin]) {
+      expect(can(actor, "views.private.manage")).toBe(true); // a new one
+      expect(can(actor, "views.private.manage", { createdBy: actor.id, visibility: "private" })).toBe(true);
+    }
+    // Someone else's private view: not even an admin.
+    expect(can(otherAgent, "views.private.manage", { createdBy: agent.id, visibility: "private" })).toBe(false);
+    expect(can(admin, "views.private.manage", { createdBy: agent.id, visibility: "private" })).toBe(false);
+    // Its creator was deleted: nobody's.
+    expect(can(admin, "views.private.manage", { createdBy: null, visibility: "private" })).toBe(false);
+    // A shared view is never private, even to its creator.
+    expect(can(admin, "views.private.manage", { createdBy: admin.id, visibility: "shared" })).toBe(false);
+  });
+
+  it("leaves shared views to admins", () => {
+    expect(can(admin, "views.shared.manage", { createdBy: null, visibility: "shared" })).toBe(true);
+    expect(can(agent, "views.shared.manage")).toBe(false);
+    expect(can(agent, "views.shared.manage", { createdBy: agent.id, visibility: "shared" })).toBe(false);
+  });
+
+  it("keeps requesters, the AI, workflows and API keys away from managing views", () => {
+    for (const actor of [requester, aiActor(), workflowActor("wf-1"), apiKey]) {
+      for (const action of ["views.private.manage", "views.shared.manage"] as const) {
+        expect(can(actor, action)).toBe(false);
+        expect(can(actor, action, { createdBy: actor.id, visibility: "private" })).toBe(false);
+      }
+    }
+  });
+});
+
 describe("can(): saved reports and wallboards", () => {
   const otherAgent = userActor({ id: "u-agent-2", role: "agent" });
   const apiKey: Actor = { type: "api_key", id: "k-1", role: null, scopes: ["reports:read", "tickets:write"] };

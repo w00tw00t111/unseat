@@ -78,6 +78,34 @@
       "when": 1796525402742,
       "tag": "0010_acknowledge_workflow",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796522459462,
+      "tag": "0011_views_and_dependent_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796523921868,
+      "tag": "0012_builtin_views",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796528064928,
+      "tag": "0013_teams",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796529244605,
+      "tag": "0014_department_view",
+      "breakpoints": true
     }
   ]
 }

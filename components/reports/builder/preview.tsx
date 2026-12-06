@@ -7,6 +7,7 @@ import type { Actor } from "@/lib/auth/actor";
 import { ValidationFailed } from "@/lib/errors";
 import { formatDayRange } from "@/lib/reports/format";
 import type { ReportDefinitionInput } from "@/lib/reports/definition";
+import { chainOptions } from "@/lib/reports/sql";
 import * as reports from "@/lib/services/reports";
 import type { BuilderOptions } from "./builder-form";
 
@@ -15,22 +16,26 @@ const BUILT_IN_GROUP_OPTIONS = [
   { value: "priority", label: "Priority" },
   { value: "category", label: "Category" },
   { value: "assignee", label: "Assignee" },
+  { value: "team", label: "Department" },
   { value: "channel", label: "Channel" },
   { value: "tag", label: "Tag" },
 ];
 
 /** Everything the settings panel offers: fields to split and filter by, people and categories. */
 export async function loadBuilderOptions(actor: Actor): Promise<BuilderOptions> {
-  const [fields, assignees, categories] = await Promise.all([
+  const [fields, assignees, categories, teams] = await Promise.all([
     reports.listReportFields(actor),
     reports.listReportAssignees(actor),
     reports.listReportCategories(actor),
+    reports.listReportTeams(actor),
   ]);
   const active = fields.filter((f) => !f.archived);
   return {
-    fields: active,
+    // Dependent fields' options carry their chain ("Toyota › Corolla") in the filter lists.
+    fields: active.map((f) => ({ ...f, options: chainOptions(f, fields) })),
     assignees,
     categories,
+    teams,
     groupOptions: [...BUILT_IN_GROUP_OPTIONS, ...active.filter((f) => f.type !== "paragraph").map((f) => ({ value: `custom.${f.key}`, label: f.label }))],
   };
 }

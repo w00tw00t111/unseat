@@ -28,7 +28,7 @@ export const AI_STEPS = ["triage", "summarize", "draft"] as const;
 export type AiStep = (typeof AI_STEPS)[number];
 
 /** Built-in fields a set_field action may change (assignee and tags have their own actions). */
-export const SETTABLE_BUILTINS = ["status", "priority", "category"] as const;
+export const SETTABLE_BUILTINS = ["status", "priority", "category", "team"] as const;
 
 const FieldValue = z.union([z.string().max(500), z.number(), z.boolean(), z.null(), z.array(z.string().max(200)).max(100)]);
 const TemplateBody = z.string().trim().min(1, "Write the message.").max(10_000);
@@ -36,7 +36,7 @@ const TemplateBody = z.string().trim().min(1, "Write the message.").max(10_000);
 export const ActionSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("set_field"),
-    /** "status", "priority", "category" or "custom.<key>". */
+    /** "status", "priority", "category", "team" (a department id) or "custom.<key>". */
     field: z.string().trim().min(1).max(100),
     value: FieldValue,
   }),
@@ -90,6 +90,13 @@ export function validateActions(actions: WorkflowAction[], customDefs: readonly 
       const allowed: readonly string[] = field === "status" ? TICKET_STATUSES : TICKET_PRIORITIES;
       if (typeof value !== "string" || !allowed.includes(value)) {
         issues.push({ path, message: `Choose a ${field}: ${allowed.join(", ")}.` });
+      }
+      return;
+    }
+    if (field === "team") {
+      // Whether the department exists and is active is checked against the database by the service.
+      if (typeof value !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) {
+        issues.push({ path, message: "Choose a department." });
       }
       return;
     }

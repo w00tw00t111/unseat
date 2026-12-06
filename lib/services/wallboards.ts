@@ -19,8 +19,8 @@ import { assertCan } from "@/lib/auth/can";
 import { getDb, type Db } from "@/lib/db/client";
 import { rateLimits, tickets, users, wallboards } from "@/lib/db/schema";
 import { CHANNELS, TICKET_PRIORITIES } from "@/lib/db/schema/enums";
-import { Forbidden, NotFound } from "@/lib/errors";
-import { agentPublicReply, fieldFilters, IS_DONE, IS_OPEN, type FieldFilters, type ReportField } from "@/lib/reports/sql";
+import { Forbidden, NotFound, ValidationFailed } from "@/lib/errors";
+import { agentPublicReply, fieldFilters, IS_DONE, IS_OPEN, ticketScope, type FieldFilters, type ReportField } from "@/lib/reports/sql";
 import { dayIn, isTimeZone, startOfDay } from "@/lib/reports/time";
 import { getSetting, writeAdminEvent } from "@/lib/settings";
 import { DEFAULT_TILES, WALLBOARD_TILE_INFO, WALLBOARD_TILES, type WallboardTileKind } from "@/lib/reports/wallboard-tiles";
@@ -67,6 +67,8 @@ export const WallboardFiltersInput = z
     category: z.array(z.string().max(100)).max(50).optional(),
     assigneeId: z.array(z.union([z.string().uuid(), z.literal("none")])).max(50).optional(),
     channel: z.array(z.enum(CHANNELS)).max(10).optional(),
+    /** Departments the board shows, sub-departments included. Empty or missing: all of them (a TV has no viewer to scope by). */
+    team: z.array(z.string().uuid()).max(50).optional(),
     tag: z.string().max(50).optional(),
     custom: z.record(z.string().max(64), CustomFilterValue).optional(),
   })
@@ -187,8 +189,17 @@ export async function listWallboards(actor: Actor): Promise<WallboardDto[]> {
 }
 
 async function checkFilters(filters: FieldFilters) {
-  // An unknown custom field is caught now, not on the TV.
+  // An unknown custom field or department is caught now, not on the TV.
   fieldFilters(filters, await loadFields());
+  const teamIds = [...new Set(filters.team ?? [])];
+  if (teamIds.length) {
+    const found = (await getDb().execute(sql`
+      select count(*)::int as n from teams where archived_at is null and id::text in (${sql.join(
+        teamIds.map((id) => sql`${id}`),
+        sql`, `,
+      )})`)) as unknown as { n: number }[];
+    if (Number(found[0]?.n ?? 0) !== teamIds.length) throw new ValidationFailed({ team: "Pick departments that exist" });
+  }
 }
 
 /** Makes a board. The link (with its token) is returned this once and never again. */
@@ -381,7 +392,8 @@ export async function wallboardData(actor: Actor, wallboardId: string): Promise<
 /** The live board for signed-in staff at /reports/live: every number, no filters. */
 export async function liveBoard(actor: Actor): Promise<WallboardData> {
   assertCan(actor, "reports.read");
-  return countTiles(getDb(), { name: "Live", tiles: [...WALLBOARD_TILES], filters: {}, refreshSeconds: 60 });
+  // Unlike a TV, a signed-in agent only sees their own departments' tickets.
+  return countTiles(getDb(), { name: "Live", tiles: [...WALLBOARD_TILES], filters: {}, refreshSeconds: 60 }, ticketScope(actor));
 }
 
 /** A preview of a board's numbers for the admin page, without its link. */
@@ -416,13 +428,15 @@ const title = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 async function countTiles(
   db: Db,
   board: { name: string; tiles: WallboardTileKind[]; filters: FieldFilters; refreshSeconds: number },
+  /** Who's looking, for the live page; boards on a TV pass nothing and rely on their own filters. */
+  scope: SQL = sql`true`,
 ): Promise<WallboardData> {
   const now = new Date();
   const timeZone = await orgTimeZone();
   const today = startOfDay(dayIn(timeZone, now.getTime()), timeZone);
   const at = sql`${now.toISOString()}::timestamptz`;
   const since = sql`${today}::timestamptz`;
-  const filters = fieldFilters(board.filters, await loadFields());
+  const filters = sql`${fieldFilters(board.filters, await loadFields())} and ${scope}`;
   // slaFilter is written against the unaliased tickets table, so it runs in a subquery on the same row.
   const sla = (kind: "soon" | "breached"): SQL => sql`exists (select 1 from ${tickets} where ${tickets.id} = t.id and ${slaFilter(kind, now)})`;
   const resolvedToday = sql`${IS_DONE} and t.resolved_at >= ${since} and t.resolved_at <= ${at}`;

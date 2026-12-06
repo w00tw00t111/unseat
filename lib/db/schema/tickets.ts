@@ -11,6 +11,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   serial,
   text,
   timestamp,
@@ -18,6 +19,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { id, timestamps } from "./columns";
 import { users } from "./auth";
+import { teams } from "./teams";
 import {
   AI_STATES,
   CHANNELS,
@@ -48,6 +50,8 @@ export const tickets = pgTable(
       .notNull()
       .references(() => users.id),
     assigneeId: uuid("assignee_id").references(() => users.id),
+    // The team (department) that owns the ticket. Decides which agents see it.
+    teamId: uuid("team_id").references(() => teams.id),
     channel: text("channel", { enum: CHANNELS }).notNull().default("email"),
     // AI-written one-paragraph summary shown in the ticket header.
     summary: text("summary"),
@@ -78,6 +82,7 @@ export const tickets = pgTable(
     check("tickets_priority_check", sql`${t.priority} in ('low', 'normal', 'high', 'urgent')`),
     index("tickets_status_idx").on(t.status),
     index("tickets_assignee_idx").on(t.assigneeId),
+    index("tickets_team_idx").on(t.teamId),
     index("tickets_requester_idx").on(t.requesterId),
     index("tickets_created_at_idx").on(t.createdAt),
     index("tickets_first_response_due_idx").on(t.firstResponseDueAt),
@@ -176,4 +181,21 @@ export const ticketEvents = pgTable(
     index("ticket_events_ticket_id_idx").on(t.ticketId, t.createdAt),
     index("ticket_events_type_idx").on(t.type, t.createdAt),
   ],
+);
+
+// People added to a ticket outside its team (or @mentioned in a note). They
+// can see and work the ticket even when it isn't in one of their teams.
+export const ticketCollaborators = pgTable(
+  "ticket_collaborators",
+  {
+    ticketId: uuid("ticket_id")
+      .notNull()
+      .references(() => tickets.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }),
+    ...timestamps(),
+  },
+  (t) => [primaryKey({ columns: [t.ticketId, t.userId] }), index("ticket_collaborators_user_idx").on(t.userId)],
 );

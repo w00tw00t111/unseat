@@ -7,9 +7,11 @@
 import { CircleUser, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { connection } from "next/server";
+import { Suspense } from "react";
 import { NavLinks } from "@/components/shell/nav-links";
 import { SignOutButton } from "@/components/shell/sign-out-button";
 import { ThemeSwitcher } from "@/components/theme/theme-switcher";
+import { SidebarViews } from "@/components/views/sidebar-views";
 import { requireStaff } from "@/lib/auth/session";
 import * as system from "@/lib/services/system";
 
@@ -47,7 +49,15 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
             </div>
           </div>
 
-          <NavLinks isAdmin={isAdmin} className="overflow-x-auto px-2 pb-2 md:flex-1 md:pb-0" />
+          <NavLinks
+            isAdmin={isAdmin}
+            className="overflow-x-auto px-2 pb-2 md:flex-1 md:pb-0"
+            ticketsChildren={
+              <Suspense fallback={null}>
+                <SidebarViews />
+              </Suspense>
+            }
+          />
 
           <div className="hidden border-t p-3 md:block">
             <div className="flex items-center gap-2">

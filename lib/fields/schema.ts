@@ -7,6 +7,7 @@
 
 import { z } from "zod";
 import type { FIELD_TYPES } from "@/lib/db/schema/enums";
+import { chainIssues, childRequirementApplies } from "./chain";
 
 export type FieldType = (typeof FIELD_TYPES)[number];
 
@@ -15,7 +16,9 @@ export type FieldDefForSchema = {
   key: string;
   label: string;
   type: FieldType;
-  options: { value: string; label: string }[];
+  options: { value: string; label: string; parent?: string }[];
+  /** A dependent dropdown's parent field key (Make for Model). */
+  dependsOn?: string | null;
   requiredToResolve?: boolean;
   archived?: boolean;
 };
@@ -67,10 +70,27 @@ export function buildCustomFieldSchema(defs: FieldDefForSchema[]) {
   return z.object(shape).strict();
 }
 
-/** Fields flagged "required to resolve" that have no value yet. Returns their labels. */
+/**
+ * Schema for a ticket's complete custom values: each value valid on its own,
+ * and dependent dropdowns valid as a chain (a Model only under its Make).
+ * Used where the whole set is known; tickets.update merges a patch first.
+ */
+export function buildCustomValuesSchema(defs: FieldDefForSchema[]) {
+  return buildCustomFieldSchema(defs).superRefine((values, ctx) => {
+    for (const [key, message] of Object.entries(chainIssues(defs, values as Record<string, unknown>))) {
+      ctx.addIssue({ code: "custom", path: [key], message });
+    }
+  });
+}
+
+/**
+ * Fields flagged "required to resolve" that have no value yet. Returns their labels.
+ * A dependent child only counts when its parent's value has child options.
+ */
 export function missingRequiredToResolve(defs: FieldDefForSchema[], custom: Record<string, unknown>): string[] {
   return defs
     .filter((d) => d.requiredToResolve && !d.archived)
+    .filter((d) => childRequirementApplies(d, defs, custom))
     .filter((d) => {
       const value = custom[d.key];
       return value === undefined || value === null || value === "" || (Array.isArray(value) && value.length === 0);

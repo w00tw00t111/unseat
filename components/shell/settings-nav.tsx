@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 const SECTIONS = [
   { href: "/settings/general", label: "General" },
   { href: "/settings/users", label: "Users" },
+  { href: "/settings/departments", label: "Departments" },
   { href: "/settings/fields", label: "Fields" },
   { href: "/settings/workflows", label: "Workflows" },
   { href: "/settings/sla", label: "SLAs" },

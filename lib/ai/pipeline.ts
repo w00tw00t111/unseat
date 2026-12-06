@@ -15,8 +15,8 @@
 import { generateText, Output, type LanguageModel } from "ai";
 import type { z } from "zod";
 import { ValidationFailed } from "@/lib/errors";
-import { decideAutoSend, filterAiCustomValues, type FieldDefForGuard } from "./guard";
-import { answerPrompt, draftPrompt, summaryPrompt, triagePrompt, type ArticleForPrompt, type PromptMessage, type ThreadMessage } from "./prompts";
+import { decideAutoSend, filterAiCustomValues, filterAiTeam, type FieldDefForGuard, type TeamForGuard } from "./guard";
+import { answerPrompt, draftPrompt, summaryPrompt, teamTree, triagePrompt, type ArticleForPrompt, type PromptMessage, type ThreadMessage } from "./prompts";
 import { toEmailText } from "./plain-text";
 import { AnswerOutput, DraftOutput, SummaryOutput, TriageOutput, type AiRunStep } from "./schemas";
 
@@ -47,6 +47,8 @@ export type TicketPatch = {
   summary?: string;
   status?: "resolved";
   custom?: Record<string, unknown>;
+  /** Move the ticket to this department (only when an admin allows AI routing). */
+  teamId?: string;
 };
 
 export type StepRecord = {
@@ -84,7 +86,15 @@ export interface PipelineDeps {
   autoSendSettings(): Promise<{ autoSend: boolean; threshold: number }>;
   thread(ticketNumber: number): Promise<PipelineMessage[]>;
   previousSubjects(requesterId: string, ticketNumber: number): Promise<string[]>;
-  fillableFields(): Promise<(FieldDefForGuard & { label: string; description: string | null })[]>;
+  /**
+   * Active fields the AI may fill, plus the parents their dependent children
+   * need (those with aiFillable false), so chains can be checked.
+   */
+  fillableFields(): Promise<(FieldDefForGuard & { description: string | null })[]>;
+  /** The ticket's custom field values and department now (a workflow may already have set them). */
+  ticketState(ticketNumber: number): Promise<{ custom: Record<string, unknown>; teamId: string | null }>;
+  /** Whether an admin lets the AI route tickets, and the departments to pick from. */
+  teamRouting(): Promise<{ enabled: boolean; teams: (TeamForGuard & { parentId: string | null })[]; defaultTeamId: string | null }>;
   agents(): Promise<{ id: string; name: string }[]>;
   searchKb(query: string): Promise<ArticleForPrompt[]>;
   publishedArticles(ids: string[]): Promise<ArticleForPrompt[]>;
@@ -206,23 +216,36 @@ export class PipelineRun {
     const thread = await this.thread();
     // The triggering message, or for a standalone step the latest one from the customer.
     const trigger = thread.find((m) => m.id === this.messageId) ?? thread.findLast((m) => m.direction === "in");
-    const fields = (await this.deps.fillableFields()).filter((f) => f.aiFillable && !f.archived);
+    const fields = (await this.deps.fillableFields()).filter((f) => !f.archived);
+    const state = await this.deps.ticketState(this.ticket.number);
+    const current = state.custom;
+    // Departments are offered only when an admin allows AI routing and nobody
+    // (a person or a ticket.created workflow) has moved the ticket off the
+    // default department yet: people and rules win over the AI.
+    const routing = await this.deps.teamRouting();
+    const unrouted = state.teamId === null || state.teamId === routing.defaultTeamId;
     const prompt = triagePrompt({
       subject: this.ticket.subject,
       body: trigger?.bodyText ?? "",
       fields,
+      current,
       previousSubjects: await this.deps.previousSubjects(this.ticket.requesterId, this.ticket.number),
+      teams: routing.enabled && unrouted ? { tree: teamTree(routing.teams), currentTeamId: state.teamId } : null,
     });
 
     const result = await this.call("triage", TriageOutput, prompt, async (output) => {
-      const custom = filterAiCustomValues(output.custom, fields);
+      const custom = filterAiCustomValues(output.custom, fields, current);
+      const team = filterAiTeam(output.department_id, { ...routing, currentTeamId: state.teamId });
       const patch: TicketPatch = { category: output.category, priority: output.priority };
       if (Object.keys(custom.accepted).length) patch.custom = custom.accepted;
+      if (team.teamId) patch.teamId = team.teamId;
       const changed = await this.deps.updateTicket(this.ticket.number, patch);
       this.changedFields.push(...changed);
       return {
         changedFields: changed,
         rejectedCustom: custom.rejected,
+        ...(team.rejected ? { rejectedTeam: team.rejected } : {}),
+        ...(routing.enabled && !unrouted ? { teamRouting: "Already routed" } : {}),
         category: output.category,
         priority: output.priority,
         urgencyReason: output.urgency_reason,

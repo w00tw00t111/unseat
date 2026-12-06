@@ -1,4 +1,4 @@
-// /reports/live: the team's numbers right now, refreshed every minute. The
+// /reports/live: everyone's numbers right now, refreshed every minute. The
 // same numbers a TV wallboard shows, for anyone signed in.
 
 import type { Metadata } from "next";

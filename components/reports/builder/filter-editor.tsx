@@ -32,13 +32,19 @@ type FilterDef =
 
 const title = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-export function filterDefs(fields: ReportField[], assignees: { id: string; name: string }[], categories: string[]): FilterDef[] {
+export function filterDefs(
+  fields: ReportField[],
+  assignees: { id: string; name: string }[],
+  categories: string[],
+  teams: { id: string; label: string }[] = [],
+): FilterDef[] {
   const people = assignees.map((a) => ({ value: a.id, label: a.name }));
   const defs: FilterDef[] = [
     { key: "status", label: "Status", kind: "multi", options: TICKET_STATUSES.map((s) => ({ value: s, label: title(s) })) },
     { key: "priority", label: "Priority", kind: "multi", options: TICKET_PRIORITIES.map((s) => ({ value: s, label: title(s) })) },
     { key: "category", label: "Category", kind: "multi", options: categories.map((c) => ({ value: c, label: c })) },
     { key: "assignee", label: "Assignee", kind: "multi", options: [{ value: "none", label: "Unassigned" }, ...people] },
+    { key: "team", label: "Department", kind: "multi", options: [{ value: "none", label: "No department" }, ...teams.map((t) => ({ value: t.id, label: t.label }))] },
     { key: "channel", label: "Channel", kind: "multi", options: CHANNELS.map((c) => ({ value: c, label: title(c) })) },
     { key: "tag", label: "Tag", kind: "exact", inputType: "text" },
   ];
@@ -54,7 +60,7 @@ export function filterDefs(fields: ReportField[], assignees: { id: string; name:
 }
 
 // Reading and writing one filter by key ("priority", "assignee", "custom.device_type").
-const BUILT_IN_LISTS = { status: "status", priority: "priority", category: "category", channel: "channel", assignee: "assigneeId" } as const;
+const BUILT_IN_LISTS = { status: "status", priority: "priority", category: "category", team: "team", channel: "channel", assignee: "assigneeId" } as const;
 
 function getValue(f: FieldFilters, key: string): string[] {
   if (key === "tag") return f.tag ? [f.tag] : [];

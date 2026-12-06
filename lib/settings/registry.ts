@@ -39,6 +39,8 @@ export const AiSettings = z.object({
   autoSend: z.boolean(),
   /** Minimum confidence (0 to 1) for an automatic reply. */
   autoSendThreshold: z.number().min(0).max(1),
+  /** Admins turn this on to let triage move a ticket to a team (a ticket field only, Rule 8). */
+  routeToTeam: z.boolean().default(false),
   apiKey: StoredSecret.nullable(),
   /** Admin overrides of model prices, dollars per 1M tokens, keyed by model id. Defaults live in lib/ai. */
   prices: z
@@ -78,7 +80,7 @@ export const SETTINGS = {
   }),
   ai: define({
     schema: AiSettings,
-    default: { provider: null, model: null, autoSend: false, autoSendThreshold: 0.8, apiKey: null, prices: {} },
+    default: { provider: null, model: null, autoSend: false, autoSendThreshold: 0.8, routeToTeam: false, apiKey: null, prices: {} },
     mapCiphertexts: (value, recrypt) =>
       value.apiKey ? { ...value, apiKey: { ...value.apiKey, ciphertext: recrypt(value.apiKey.ciphertext) } } : value,
   }),

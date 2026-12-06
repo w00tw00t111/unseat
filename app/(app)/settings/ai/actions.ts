@@ -39,6 +39,7 @@ export async function saveAiSettingsAction(_prev: AiFormState, form: FormData): 
       removeKey: form.get("removeKey") === "on",
       autoSend: form.get("autoSend") === "on",
       autoSendThreshold: Number(form.get("autoSendThreshold") ?? 0.8),
+      routeToTeam: form.get("routeToTeam") === "on",
       prices: readPrices(form),
     });
     revalidatePath("/settings/ai");

@@ -40,7 +40,7 @@ async function build(name: ReportName, actor: NonNullable<Awaited<ReturnType<typ
       };
     }
     case "volume": {
-      const v = await reports.volume(actor, f);
+      const v = await reports.volume(actor, { ...f, interval: params.interval });
       return { header: [v.interval === "week" ? "week_starting" : "day", "created", "resolved"], rows: v.points.map((p) => [p.bucket, p.created, p.resolved]) };
     }
     case "backlog": {

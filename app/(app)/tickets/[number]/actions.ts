@@ -8,8 +8,9 @@
 import { refresh } from "next/cache";
 import { after } from "next/server";
 import { requireStaff } from "@/lib/auth/session";
-import { AppError, ValidationFailed } from "@/lib/errors";
+import { AppError, NotFound, ValidationFailed } from "@/lib/errors";
 import * as ai from "@/lib/services/ai";
+import * as collaborators from "@/lib/services/collaborators";
 import * as tickets from "@/lib/services/tickets";
 
 export type ActionResult = { ok: true; message: string } | { ok: false; message: string; issues: Record<string, string> };
@@ -79,15 +80,18 @@ export type SendInput = {
 /** Send a reply or add an internal note, then optionally set the status. */
 export async function sendAction(number: number, input: SendInput): Promise<ActionResult> {
   const { actor } = await requireStaff();
+  let added: string[] = [];
   try {
     const body = { number, bodyHtml: input.bodyHtml, attachmentIds: input.attachmentIds };
     if (input.mode === "reply") await tickets.reply(actor, body);
-    else await tickets.addNote(actor, body);
+    else added = (await tickets.addNote(actor, body)).mentioned.map((p) => p.name);
   } catch (err) {
     return failure(err);
   }
 
   let message = input.mode === "reply" ? "Reply sent" : "Note added";
+  // @mentions add people to the ticket: say who.
+  if (added.length) message += `, ${added.join(" and ")} added to the ticket`;
   if (input.status) {
     try {
       await tickets.update(actor, { number, status: input.status });
@@ -103,4 +107,56 @@ export async function sendAction(number: number, input: SendInput): Promise<Acti
   after(() => tickets.runPendingWork(number));
   refresh();
   return { ok: true, message };
+}
+
+/** Result of a change that can take the ticket out of the actor's sight. */
+export type ReachResult = ActionResult & { visible: boolean };
+
+/**
+ * Move the ticket to another department. If the mover can't see it
+ * afterwards (`visible: false`), the page leaves for the inbox.
+ */
+export async function moveTicketAction(number: number, teamId: string): Promise<ReachResult> {
+  const { actor } = await requireStaff();
+  let moved: Awaited<ReturnType<typeof tickets.update>>;
+  try {
+    moved = await tickets.update(actor, { number, teamId });
+  } catch (err) {
+    return { ...failure(err), visible: true };
+  }
+  after(() => tickets.runPendingWork(number));
+  if (moved.visible) refresh();
+  return { ok: true, message: `Moved to ${moved.team?.name ?? "another department"}`, visible: moved.visible };
+}
+
+/** "Add people": add an agent to the ticket. They can see it from now on and get one email. */
+export async function addCollaboratorAction(number: number, userId: string): Promise<ActionResult> {
+  const { actor } = await requireStaff();
+  try {
+    const { added } = await collaborators.addCollaborator(actor, { number, userId });
+    after(() => tickets.runPendingWork(number));
+    refresh();
+    return { ok: true, message: added ? "Added to the ticket" : "Already on the ticket" };
+  } catch (err) {
+    return failure(err);
+  }
+}
+
+/** Take someone off the ticket. Taking yourself off may hide the ticket from you. */
+export async function removeCollaboratorAction(number: number, userId: string): Promise<ReachResult> {
+  const { actor } = await requireStaff();
+  try {
+    await collaborators.removeCollaborator(actor, { number, userId });
+  } catch (err) {
+    return { ...failure(err), visible: true };
+  }
+  const visible = await tickets.get(actor, { number }).then(
+    () => true,
+    (err: unknown) => {
+      if (err instanceof NotFound) return false;
+      throw err;
+    },
+  );
+  if (visible) refresh();
+  return { ok: true, message: "Removed from the ticket", visible };
 }

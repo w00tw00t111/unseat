@@ -1,4 +1,4 @@
-// /reports/dashboards: your private dashboards and the team's shared ones.
+// /reports/dashboards: your private dashboards and the shared ones.
 
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -75,12 +75,12 @@ export default async function DashboardsPage({ searchParams }: PageProps<"/repor
         }
       />
 
-      <h2 className="mt-8 mb-2 text-[0.95rem] font-medium">Shared with the team</h2>
+      <h2 className="mt-8 mb-2 text-[0.95rem] font-medium">Shared with everyone</h2>
       <ItemList
         label="Shared dashboards"
         items={rows(shared.items)}
         more={moreLink("shared", shared.nextCursor)}
-        empty={user.role === "admin" ? "Share one of your dashboards and the whole team sees it here." : "When an admin shares a dashboard, it shows up here."}
+        empty={user.role === "admin" ? "Share one of your dashboards and everyone sees it here." : "When an admin shares a dashboard, it shows up here."}
       />
     </div>
   );

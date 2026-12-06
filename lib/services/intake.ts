@@ -41,6 +41,7 @@ import { writeTicketEvent } from "@/lib/events/write-ticket-event";
 import { runWorkflowJob, runWorkflows, WORKFLOW_RUN_JOB } from "@/lib/workflows/engine";
 import { deliverOutboundMessage, EMAIL_SEND_JOB, getSupportSender, isOwnAddress, type Tx } from "./messages";
 import { deliverNotification, NOTIFICATION_SEND_JOB, queueAgentNotification } from "./notifications";
+import { defaultTeamId, userCanSeeTicket } from "./ticket-teams";
 import { parseInput } from "./shared";
 import { syncSla } from "./sla-engine";
 
@@ -318,6 +319,11 @@ export async function receiveEmail(actor: Actor, input: InboundEmail): Promise<I
       notifications: [...matched, ...tokenNotifications],
       auth: email.auth,
     });
+    // An agent who can no longer see the ticket (it moved to another team)
+    // can't answer it by email either: stored unverified, nothing is sent.
+    if (agentCheck.verified && !(await userCanSeeTicket(db, knownSender, existing))) {
+      agentCheck = { verified: false, reason: "Sender can't see this ticket" };
+    }
   }
 
   // 5. Files first (slow, outside the transaction), then everything else at once.
@@ -348,7 +354,8 @@ export async function receiveEmail(actor: Actor, input: InboundEmail): Promise<I
         requesterId = requester.id;
         const [ticket] = await tx
           .insert(tickets)
-          .values({ subject: (email.subject || "(no subject)").slice(0, 500), requesterId, channel: "email" })
+          // Every new email lands in the default team; workflows and the AI may route it after.
+          .values({ subject: (email.subject || "(no subject)").slice(0, 500), requesterId, channel: "email", teamId: await defaultTeamId(tx) })
           .returning({ id: tickets.id, number: tickets.number });
         ticketId = ticket.id;
         ticketNumber = ticket.number;
@@ -531,6 +538,7 @@ async function loadTicket(db: Db, ticketId: string) {
       status: tickets.status,
       requesterId: tickets.requesterId,
       assigneeId: tickets.assigneeId,
+      teamId: tickets.teamId,
     })
     .from(tickets)
     .where(eq(tickets.id, ticketId));

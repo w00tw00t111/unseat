@@ -3,6 +3,7 @@
 
 export * from "./auth";
 export * from "./tickets";
+export * from "./teams";
 export * from "./admin";
 export * from "./content";
 export * from "./automation";

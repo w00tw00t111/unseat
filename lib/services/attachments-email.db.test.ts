@@ -8,7 +8,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { readCapturedAttachment, readOutbox } from "@/lib/adapters/email/capture";
 import { buildEml } from "@/lib/adapters/email/dev-inbound";
@@ -54,6 +54,8 @@ describe("attachments by email", { timeout: 120_000 }, () => {
         { email: "leo@acme-robotics.example", name: "Leo Agent", role: "agent" },
       ])
       .returning();
+    // Like an install after migration 0013: every agent is in the default team ("Service Desk").
+    await db.execute(sql`insert into team_members (team_id, user_id) select '00000000-0000-4000-8000-00000000c001', id from users where role in ('agent', 'admin') on conflict do nothing`);
     agentId = a.id;
     otherAgentId = b.id;
     agent = userActor({ id: a.id, role: "agent" });

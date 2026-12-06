@@ -12,7 +12,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { systemActor, userActor, type Actor } from "@/lib/auth/actor";
 import { closeDb, type Db } from "@/lib/db/client";
-import { adminEvents, fieldDefinitions, jobs, messages, ticketEvents, tickets, users, workflowRuns, workflows } from "@/lib/db/schema";
+import { adminEvents, fieldDefinitions, jobs, messages, teamMembers, ticketEvents, tickets, users, workflowRuns, workflows } from "@/lib/db/schema";
 import { Forbidden, ValidationFailed } from "@/lib/errors";
 import { createTempDatabase } from "@/test/temp-database";
 
@@ -53,6 +53,8 @@ describe("workflows", { timeout: 120_000 }, () => {
     admin = userActor({ id: a.id, role: "admin" });
     agent = userActor({ id: b.id, role: "agent" });
     agentId = b.id;
+    // Kim works the default department, where new tickets land (as an invited agent would).
+    await db.insert(teamMembers).values({ teamId: "00000000-0000-4000-8000-00000000c001", userId: b.id });
 
     await db.insert(fieldDefinitions).values([
       {

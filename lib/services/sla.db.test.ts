@@ -11,7 +11,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { systemActor, userActor } from "@/lib/auth/actor";
 import type { Db } from "@/lib/db/client";
-import { businessCalendars, notifications, slaPolicies, ticketEvents, tickets, users } from "@/lib/db/schema";
+import { businessCalendars, notifications, slaPolicies, teamMembers, teams, ticketEvents, tickets, users } from "@/lib/db/schema";
 import { ALWAYS_OPEN_HOURS } from "@/lib/sla/calendar";
 import { DEFAULT_TARGETS } from "@/lib/sla/policy";
 import { createTempDatabase } from "@/test/temp-database";
@@ -51,6 +51,9 @@ describe("SLA service (real database)", () => {
     const [agent] = await db.insert(users).values({ email: "sam@acme-robotics.example", name: "Sam Rivera", role: "agent" }).returning();
     adminId = admin.id;
     agentId = agent.id;
+    // Agents only see their departments' tickets: Sam works in the default one, where new tickets land.
+    const [desk] = await db.select().from(teams).where(eq(teams.isDefault, true));
+    await db.insert(teamMembers).values({ teamId: desk.id, userId: agentId });
   });
 
   afterAll(async () => {
@@ -310,5 +313,138 @@ describe("SLA service (real database)", () => {
     expect([...soonList.items, ...lateList.items].map((t) => t.number)).not.toContain(fine);
     const lateDto = lateList.items.find((t) => t.number === late)!;
     expect(lateDto.sla.tone).toBe("breached");
+  });
+
+  describe("escalation to department leads", () => {
+    // IT › Network and Facilities. Lena leads Network, Ivan leads IT (the
+    // parent), Nora works in Network, Hank leads HR. Facilities has no lead.
+    let ids: { it: string; network: string; facilities: string; lena: string; ivan: string; nora: string; hank: string };
+
+    beforeAll(async () => {
+      const person = async (name: string) =>
+        (await db.insert(users).values({ email: `${name.toLowerCase()}@acme-robotics.example`, name, role: "agent" }).returning())[0].id;
+      const [lena, ivan, nora, hank] = [await person("Lena"), await person("Ivan"), await person("Nora"), await person("Hank")];
+      const [it] = await db.insert(teams).values({ name: "IT" }).returning();
+      const [network] = await db.insert(teams).values({ name: "Network", parentId: it.id }).returning();
+      const [hr] = await db.insert(teams).values({ name: "HR" }).returning();
+      const [facilities] = await db.insert(teams).values({ name: "Facilities" }).returning();
+      await db.insert(teamMembers).values([
+        { teamId: network.id, userId: lena, role: "lead" },
+        { teamId: network.id, userId: nora, role: "member" },
+        { teamId: it.id, userId: ivan, role: "lead" },
+        { teamId: hr.id, userId: hank, role: "lead" },
+      ]);
+      ids = { it: it.id, network: network.id, facilities: facilities.id, lena, ivan, nora, hank };
+    });
+
+    /** An urgent ticket in a department, assigned or not, with a clock at its creation. */
+    async function ticketIn(teamId: string, assigneeId?: string) {
+      const number = await newTicket("urgent", "Switch in room 4 is down");
+      await db.update(tickets).set({ teamId }).where(eq(tickets.number, number));
+      if (assigneeId) await ticketsService.update(actor, { number, assigneeId });
+      const t = await row(number);
+      return { t, at: (m: number) => new Date(t.createdAt.getTime() + m * MIN) };
+    }
+
+    async function mailed(ticketId: string, type: "sla_warning" | "sla_breached") {
+      const rows = await db.select().from(notifications).where(and(eq(notifications.ticketId, ticketId), eq(notifications.type, type)));
+      return rows.map((n) => n.userId).sort();
+    }
+
+    it("unassigned: the warning goes to the department's leads, the breach to the leads and admins", async () => {
+      const { t, at } = await ticketIn(ids.network);
+      await sla.sweepSla({ now: at(46) });
+      await sla.sweepSla({ now: at(47) });
+      // Not the parent department's lead (Ivan), not another department's (Hank), not the admins yet.
+      expect(await mailed(t.id, "sla_warning")).toEqual([ids.lena]);
+
+      await sla.sweepSla({ now: at(61) });
+      await sla.sweepSla({ now: at(62) });
+      expect(await mailed(t.id, "sla_breached")).toEqual([adminId, ids.lena].sort());
+    });
+
+    it("assigned: the warning goes to the assignee, the breach to the assignee, the leads and admins", async () => {
+      const { t, at } = await ticketIn(ids.network, ids.nora);
+      await sla.sweepSla({ now: at(46) });
+      expect(await mailed(t.id, "sla_warning")).toEqual([ids.nora]);
+      await sla.sweepSla({ now: at(61) });
+      await sla.sweepSla({ now: at(62) });
+      expect(await mailed(t.id, "sla_breached")).toEqual([adminId, ids.lena, ids.nora].sort());
+    });
+
+    it("tells each person why they got the email, with the department's name for a lead", async () => {
+      const reasons = async (ticketId: string, type: "sla_warning" | "sla_breached") => {
+        const rows = await db.select().from(notifications).where(and(eq(notifications.ticketId, ticketId), eq(notifications.type, type)));
+        return Object.fromEntries(rows.map((n) => [n.userId, (n.meta as { reason?: unknown } | null)?.reason]));
+      };
+
+      const unassigned = await ticketIn(ids.network);
+      await sla.sweepSla({ now: unassigned.at(46) });
+      expect(await reasons(unassigned.t.id, "sla_warning")).toEqual({ [ids.lena]: { kind: "department_lead", department: "Network" } });
+
+      const assigned = await ticketIn(ids.network, ids.nora);
+      await sla.sweepSla({ now: assigned.at(46) });
+      expect(await reasons(assigned.t.id, "sla_warning")).toEqual({ [ids.nora]: { kind: "assignee" } });
+      await sla.sweepSla({ now: assigned.at(61) });
+      expect(await reasons(assigned.t.id, "sla_breached")).toEqual({
+        [ids.nora]: { kind: "assignee" },
+        [ids.lena]: { kind: "department_lead", department: "Network" },
+        [adminId]: { kind: "admin" },
+      });
+    });
+
+    it("a department with no lead falls back to the admins for the warning", async () => {
+      const { t, at } = await ticketIn(ids.facilities);
+      await sla.sweepSla({ now: at(46) });
+      expect(await mailed(t.id, "sla_warning")).toEqual([adminId]);
+      await sla.sweepSla({ now: at(61) });
+      expect(await mailed(t.id, "sla_breached")).toEqual([adminId]);
+    });
+
+    it("never emails a lead who is no longer staff", async () => {
+      const { t, at } = await ticketIn(ids.network);
+      await db.update(users).set({ role: "requester" }).where(eq(users.id, ids.lena));
+      try {
+        await sla.sweepSla({ now: at(46) });
+        // With its only lead gone, the department counts as having none: the admins hear.
+        expect(await mailed(t.id, "sla_warning")).toEqual([adminId]);
+      } finally {
+        await db.update(users).set({ role: "agent" }).where(eq(users.id, ids.lena));
+      }
+    });
+
+    it("a policy on a Department validates against real departments and matches its sub-departments", async () => {
+      // The policy builder lists departments with their path.
+      const workflows = await import("./workflows");
+      const catalog = await workflows.catalog(actor);
+      const department = catalog.fields.find((f) => f.field === "team");
+      expect(department?.label).toBe("Department");
+      expect(department?.options).toContainEqual({ value: ids.network, label: "IT › Network" });
+
+      await expect(
+        sla.savePolicy(actor, {
+          name: "Unknown department",
+          conditions: { all: [{ field: "team", op: "eq", value: "11111111-1111-4111-8111-111111111111" }] },
+          targets: DEFAULT_TARGETS,
+        }),
+      ).rejects.toMatchObject({ name: "ValidationFailed" });
+
+      const policy = await sla.savePolicy(actor, {
+        name: "IT department",
+        conditions: { all: [{ field: "team", op: "eq", value: ids.it }] },
+        targets: { ...DEFAULT_TARGETS, normal: { firstResponseMinutes: 20, resolutionMinutes: 120 } },
+      });
+      try {
+        const number = await newTicket("normal", "Wi-Fi drops in the lab");
+        expect((await row(number)).slaPolicyId).not.toBe(policy.id);
+        // Network sits under IT, so the IT policy applies (roll-up).
+        await ticketsService.update(actor, { number, teamId: ids.network });
+        const t = await row(number);
+        expect(t.slaPolicyId).toBe(policy.id);
+        expect(t.firstResponseDueAt!.getTime() - t.createdAt.getTime()).toBe(20 * MIN);
+      } finally {
+        await sla.deletePolicy(actor, { id: policy.id });
+      }
+    });
   });
 });

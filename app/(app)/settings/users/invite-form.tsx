@@ -18,7 +18,9 @@ function inviteMessage(invited: NonNullable<InviteFormState["invited"]>): string
   return `${invited.email} was added, but the invitation email failed. They can ask for a sign-in link on the sign-in page.${how}`;
 }
 
-export function InviteForm({ emailAvailable }: { emailAvailable: boolean }) {
+type Department = { id: string; label: string; depth: number; isDefault: boolean };
+
+export function InviteForm({ emailAvailable, departments }: { emailAvailable: boolean; departments: Department[] }) {
   const [state, formAction, pending] = useActionState(inviteAction, INITIAL);
   const issue = (name: string) => state.issues[name];
   const typed = (name: string) => state.values[name] ?? "";
@@ -53,6 +55,27 @@ export function InviteForm({ emailAvailable }: { emailAvailable: boolean }) {
           <Input id="invite-password" name="temporaryPassword" type="password" autoComplete="new-password" aria-invalid={!!issue("temporaryPassword")} />
         </Field>
       </div>
+
+      {departments.length > 0 && (
+        <fieldset className="grid gap-2">
+          <legend className="mb-1 text-[0.82rem] leading-snug">Departments</legend>
+          <p className="-mt-1 text-[0.8rem] leading-snug text-muted-foreground">They see the tickets of these departments and the ones below them.</p>
+          <div className="grid gap-y-0.5">
+            {departments.map((d) => (
+              <label
+                key={d.id}
+                className="flex min-h-11 items-center gap-2.5 rounded-lg px-1 text-sm sm:min-h-8"
+                style={{ paddingLeft: `${0.25 + d.depth * 1.25}rem` }}
+              >
+                <input type="checkbox" name="teamIds" value={d.id} defaultChecked={d.isDefault} className="size-4 accent-primary" />
+                <span className="min-w-0 truncate">{d.label.split(" › ").at(-1)}</span>
+                {d.isDefault && <span className="text-[0.75rem] text-muted-foreground">default</span>}
+              </label>
+            ))}
+          </div>
+          {issue("teamIds") && <p className="text-[0.8rem] text-destructive">{issue("teamIds")}</p>}
+        </fieldset>
+      )}
 
       <div className="flex justify-end">
         <Button type="submit" className="press h-11 w-full sm:h-9 sm:w-auto" disabled={pending}>

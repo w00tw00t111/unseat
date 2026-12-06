@@ -12,6 +12,7 @@ import {
   MAX_GROUP_DEPTH,
   OP_LABELS,
   OPS_BY_TYPE,
+  WATCH_ONLY_FIELDS,
   type Condition,
   type ConditionGroup,
   type ConditionNode,
@@ -32,6 +33,8 @@ type Props = {
   issues?: Record<string, string>;
   /** Keeps ids unique when two builders share a page. */
   idPrefix?: string;
+  /** Saved views: offer "Me", "My departments" and "days ago" values, and hide "changed to" (a list has no changes). */
+  allowTokens?: boolean;
 };
 
 const isGroup = (node: ConditionNode): node is ConditionGroup => "all" in node || "any" in node;
@@ -39,10 +42,16 @@ const kindOf = (group: ConditionGroup): "all" | "any" => ("all" in group ? "all"
 const itemsOf = (group: ConditionGroup) => ("all" in group ? group.all : group.any);
 const withItems = (kind: "all" | "any", items: ConditionNode[]): ConditionGroup => (kind === "all" ? { all: items } : { any: items });
 
-/** Operators for a field; priority-like enums get gt/lt only when ordered. */
-export function opsFor(field: FieldInfo): readonly Op[] {
-  const ops = OPS_BY_TYPE[field.type];
-  return field.type === "enum" && !field.ordered ? ops.filter((op) => op !== "gt" && op !== "lt") : ops;
+/**
+ * Operators for a field. Priority-like enums get gt/lt only when ordered;
+ * "Last updated" and "SLA" can't be watched for a change.
+ */
+export function opsFor(field: FieldInfo, forViews = false): readonly Op[] {
+  let ops = OPS_BY_TYPE[field.type];
+  if (field.type === "enum" && !field.ordered) ops = ops.filter((op) => op !== "gt" && op !== "lt");
+  // "Changed to" needs a change to look at: a list of tickets (a view) has none.
+  if (forViews || WATCH_ONLY_FIELDS.has(field.field)) ops = ops.filter((op) => op !== "changed_to");
+  return ops;
 }
 
 /** Friendlier operator names for some types ("is after" for dates). */
@@ -55,12 +64,12 @@ function opLabel(field: FieldInfo, op: Op): string {
   return OP_LABELS[op];
 }
 
-export function ConditionBuilder({ value, onChange, fields, agents = [], issues = {}, idPrefix = "cond" }: Props) {
+export function ConditionBuilder({ value, onChange, fields, agents = [], issues = {}, idPrefix = "cond", allowTokens = false }: Props) {
   const byField = new Map(fields.map((f) => [f.field, f]));
 
   function newCondition(): Condition {
     const field = fields.find((f) => f.field === "subject") ?? fields[0];
-    const op = opsFor(field)[0];
+    const op = opsFor(field, allowTokens)[0];
     return { field: field.field, op, value: defaultValue(field, op, agents) as Condition["value"] };
   }
 
@@ -134,7 +143,7 @@ export function ConditionBuilder({ value, onChange, fields, agents = [], issues 
   function renderCondition(condition: Condition, path: string, index: number, update: (next: Condition) => void, remove: () => void) {
     // A rule may name a field that's since been archived: keep showing it.
     const field = byField.get(condition.field) ?? { field: condition.field, label: `${condition.field} (archived)`, type: "text" as const, custom: true };
-    const ops = opsFor(field);
+    const ops = opsFor(field, allowTokens);
     const issue = issues[path];
     const id = `${idPrefix}-${path.replace(/\./g, "-")}`;
     const n = index + 1;
@@ -147,7 +156,7 @@ export function ConditionBuilder({ value, onChange, fields, agents = [], issues 
             value={condition.field}
             onChange={(e) => {
               const next = byField.get(e.target.value)!;
-              const op = opsFor(next).includes(condition.op) ? condition.op : opsFor(next)[0];
+              const op = opsFor(next, allowTokens).includes(condition.op) ? condition.op : opsFor(next, allowTokens)[0];
               update({ field: next.field, op, value: defaultValue(next, op, agents) as Condition["value"] });
             }}
             className="col-span-1"
@@ -194,6 +203,7 @@ export function ConditionBuilder({ value, onChange, fields, agents = [], issues 
               field={field}
               op={condition.op}
               value={condition.value}
+              allowTokens={allowTokens}
               onChange={(v) => update({ ...condition, value: v as Condition["value"] })}
               agents={agents}
               invalid={!!issue}

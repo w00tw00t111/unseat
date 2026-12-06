@@ -31,7 +31,7 @@ import { AppError, ValidationFailed } from "@/lib/errors";
 import { WORKFLOW_TRIGGERS } from "@/lib/db/schema/enums";
 import * as service from "@/lib/services/workflows";
 import { applyAction, type ActionContext } from "./actions";
-import { evaluateConditions, type FieldChanges, type TicketFacts } from "./conditions";
+import { evaluateConditions, WATCH_ONLY_FIELDS, type FieldChanges, type TicketFacts } from "./conditions";
 import type { WorkflowTrigger } from "./rule";
 
 export type { WorkflowTrigger } from "./rule";
@@ -76,6 +76,8 @@ function diffFacts(before: TicketFacts, after: TicketFacts): FieldChanges {
   const changes: FieldChanges = {};
   const fields = new Set([...Object.keys(before.values), ...Object.keys(after.values)]);
   for (const field of fields) {
+    // Every action moves "last updated"; that alone isn't a change for other rules to react to.
+    if (WATCH_ONLY_FIELDS.has(field)) continue;
     const from = before.values[field] ?? null;
     const to = after.values[field] ?? null;
     if (JSON.stringify(from) !== JSON.stringify(to)) changes[field] = { from, to };

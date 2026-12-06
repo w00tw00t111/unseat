@@ -45,7 +45,7 @@ export default async function SavedReportPage({ params, searchParams }: PageProp
         {report.visibility === "shared" ? (
           <span className="inline-flex items-center gap-1 rounded-md bg-secondary px-1.5 py-0.5 text-[0.75rem] text-muted-foreground">
             <Users aria-hidden className="size-3.5" />
-            Shared with the team
+            Shared with everyone
           </span>
         ) : (
           <span className="rounded-md bg-secondary px-1.5 py-0.5 text-[0.75rem] text-muted-foreground">Only you</span>

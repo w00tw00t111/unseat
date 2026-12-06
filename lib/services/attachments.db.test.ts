@@ -77,10 +77,12 @@ describe("attachments service", { timeout: 120_000 }, () => {
     const [t1, t2] = await db
       .insert(tickets)
       .values([
-        { subject: "Robot arm stuck", requesterId: r.id },
-        { subject: "Other ticket", requesterId: r.id },
+        { subject: "Robot arm stuck", requesterId: r.id, teamId: "00000000-0000-4000-8000-00000000c001" },
+        { subject: "Other ticket", requesterId: r.id, teamId: "00000000-0000-4000-8000-00000000c001" },
       ])
       .returning();
+    // Like an install after migration 0013: every agent is in the default team ("Service Desk").
+    await db.execute(sql`insert into team_members (team_id, user_id) select '00000000-0000-4000-8000-00000000c001', id from users where role in ('agent', 'admin') on conflict do nothing`);
     ticketNumber = t1.number;
     ticketId = t1.id;
     otherTicketId = t2.id;

@@ -6,6 +6,7 @@ import { aiActor } from "@/lib/auth/actor";
 import * as aiService from "@/lib/services/ai";
 import * as fields from "@/lib/services/fields";
 import * as kb from "@/lib/services/kb";
+import * as teams from "@/lib/services/teams";
 import * as tickets from "@/lib/services/tickets";
 import { publicArticleUrl } from "./links";
 import type { PipelineDeps, TicketPatch } from "./pipeline";
@@ -35,10 +36,37 @@ export function pipelineDeps(): PipelineDeps {
     },
 
     async fillableFields() {
-      const defs = await fields.list(actor, { entity: "ticket" });
-      return defs
-        .filter((d) => d.aiFillable && !d.archived)
-        .map((d) => ({ key: d.key, label: d.label, description: d.description, type: d.type, options: d.options, aiFillable: d.aiFillable, archived: d.archived }));
+      const active = (await fields.list(actor, { entity: "ticket" })).filter((d) => !d.archived);
+      const byKey = new Map(active.map((d) => [d.key, d]));
+      // Fillable fields, plus every field above a fillable child (Make for a
+      // fillable Model), so the AI's chain can be checked against it.
+      const wanted = new Set<string>();
+      for (const d of active.filter((f) => f.aiFillable)) {
+        for (let f: typeof d | undefined = d; f && !wanted.has(f.key); f = f.dependsOn ? byKey.get(f.dependsOn) : undefined) wanted.add(f.key);
+      }
+      return active
+        .filter((d) => wanted.has(d.key))
+        .map((d) => ({
+          key: d.key,
+          label: d.label,
+          description: d.description,
+          type: d.type,
+          dependsOn: d.dependsOn,
+          options: d.options,
+          aiFillable: d.aiFillable,
+          archived: d.archived,
+        }));
+    },
+
+    async ticketState(number) {
+      const t = await tickets.get(actor, { number });
+      return { custom: t.custom ?? {}, teamId: t.team?.id ?? null };
+    },
+
+    // Read-only: the AI never creates departments or changes who is in them (Rule 8).
+    async teamRouting() {
+      const [enabled, all, defaultId] = await Promise.all([aiService.getTeamRoutingSetting(), teams.teamTree(), teams.defaultTeamId()]);
+      return { enabled, teams: all.filter((t) => !t.archived), defaultTeamId: defaultId };
     },
 
     // Agents and admins the AI may suggest as the owner (names and ids only).
@@ -70,6 +98,10 @@ export function pipelineDeps(): PipelineDeps {
       if (patch.status && patch.status !== before.status) {
         update.status = patch.status;
         changed.push("status");
+      }
+      if (patch.teamId && patch.teamId !== before.team?.id) {
+        update.teamId = patch.teamId;
+        changed.push("team");
       }
       if (patch.summary !== undefined && patch.summary !== before.summary) update.summary = patch.summary;
       if (patch.custom) {

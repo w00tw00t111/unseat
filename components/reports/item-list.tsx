@@ -25,7 +25,7 @@ export function ItemList({ label, items, empty, more }: { label: string; items: 
                     {item.shared && (
                       <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-secondary px-1.5 py-0.5 text-[0.7rem] text-muted-foreground">
                         <Users aria-hidden className="size-3" />
-                        Team
+                        Shared
                       </span>
                     )}
                   </span>

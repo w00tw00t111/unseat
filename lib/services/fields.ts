@@ -8,6 +8,11 @@
 // - Option values never change either (labels can be renamed), and an option
 //   that tickets still use can't be removed.
 // - Fields are archived, never deleted, so old tickets keep their history.
+// - Dependent dropdowns (Make → Model → Color, lib/fields/chain.ts): a
+//   field's parent is chosen on create and never changes, an option's parent
+//   never changes, at most three levels, dropdowns only. A parent option that
+//   still has child options can't be removed, and a parent field can't be
+//   archived while an active child depends on it.
 // Every change is recorded in admin_events.
 
 import "server-only";
@@ -17,8 +22,10 @@ import type { Actor } from "@/lib/auth/actor";
 import { assertCan } from "@/lib/auth/can";
 import { getDb } from "@/lib/db/client";
 import { fieldDefinitions, tickets } from "@/lib/db/schema";
+import type { FieldOption } from "@/lib/db/schema/admin";
 import { FIELD_ENTITIES, FIELD_TYPES } from "@/lib/db/schema/enums";
 import { NotFound, ValidationFailed } from "@/lib/errors";
+import { chainDepth, MAX_CHAIN_DEPTH } from "@/lib/fields/chain";
 import { slugifyFieldKey, uniqueFieldKey } from "@/lib/fields/slug";
 import { writeAdminEvent } from "@/lib/settings";
 import { parseInput } from "./shared";
@@ -32,7 +39,10 @@ export type FieldDefinitionDto = {
   label: string;
   description: string | null;
   type: (typeof FIELD_TYPES)[number];
-  options: { value: string; label: string }[];
+  /** A child option names its parent option's value in `parent`. */
+  options: { value: string; label: string; parent?: string }[];
+  /** For a dependent dropdown, the parent field's key (Make for Model). */
+  dependsOn: string | null;
   requiredForAgents: boolean;
   requiredToResolve: boolean;
   visibleToRequester: boolean;
@@ -58,11 +68,23 @@ export const SaveFieldInput = z.object({
   /** Shown to agents, and to the AI so it can fill the field well. */
   description: z.string().trim().max(500).optional(),
   type: z.enum(FIELD_TYPES),
-  /** For dropdown and multi-select. Leave value out on new options; it's made from the label. */
+  /**
+   * For dropdown and multi-select. Leave value out on new options; it's made
+   * from the label. On a dependent dropdown each option names the parent
+   * option's value it sits under.
+   */
   options: z
-    .array(z.object({ value: z.string().trim().min(1).max(60).optional(), label: z.string().trim().min(1, "Options need a name").max(100) }))
-    .max(200)
+    .array(
+      z.object({
+        value: z.string().trim().min(1).max(60).optional(),
+        label: z.string().trim().min(1, "Options need a name").max(100),
+        parent: z.string().trim().min(1).max(60).optional(),
+      }),
+    )
+    .max(1000)
     .default([]),
+  /** The parent field's key, for a dependent dropdown. Set when the field is made; it can't change. */
+  dependsOn: z.string().trim().min(1).max(60).nullable().optional(),
   requiredForAgents: z.boolean().default(false),
   requiredToResolve: z.boolean().default(false),
   visibleToRequester: z.boolean().default(false),
@@ -86,6 +108,7 @@ function toDto(row: Row): FieldDefinitionDto {
     description: row.description,
     type: row.type,
     options: row.options,
+    dependsOn: row.dependsOn,
     requiredForAgents: row.requiredForAgents,
     requiredToResolve: row.requiredToResolve,
     visibleToRequester: row.visibleToRequester,
@@ -111,18 +134,19 @@ export async function list(actor: Actor, input: z.input<typeof ListFieldsInput>)
  * Final option list: existing values are kept as they are, new options get
  * a value made from their label (unique within the field).
  */
-function resolveOptions(input: { value?: string; label: string }[], existing: { value: string }[]) {
-  const known = new Set(existing.map((o) => o.value));
-  const taken = new Set(input.flatMap((o) => (o.value && known.has(o.value) ? [o.value] : [])));
-  const options: { value: string; label: string }[] = [];
+function resolveOptions(input: { value?: string; label: string; parent?: string }[], existing: FieldOption[], isChild: boolean) {
+  const known = new Map(existing.map((o) => [o.value, o]));
+  // Values of options that were removed stay taken too, so a new "Blue" never
+  // reuses an old value that tickets or history may still hold.
+  const taken = new Set([...known.keys()]);
+  const options: FieldOption[] = [];
   for (const option of input) {
-    if (option.value && known.has(option.value)) {
-      options.push({ value: option.value, label: option.label });
-      continue;
-    }
-    const value = uniqueFieldKey(slugifyFieldKey(option.label), taken);
+    const old = option.value ? known.get(option.value) : undefined;
+    // An existing option keeps its parent; a new one takes the one given.
+    const parent = isChild ? (old ? old.parent : option.parent) : undefined;
+    const value = old ? old.value : uniqueFieldKey(slugifyFieldKey(option.label), taken);
     taken.add(value);
-    options.push({ value, label: option.label });
+    options.push(parent ? { value, label: option.label, parent } : { value, label: option.label });
   }
   return options;
 }
@@ -156,11 +180,52 @@ export async function save(actor: Actor, input: z.input<typeof SaveFieldInput>):
     );
     if (sameLabel) issues.label = "Another field already has this name";
 
+    // Dependent dropdowns: the parent is fixed when the field is made.
+    const dependsOn = before ? before.dependsOn : data.dependsOn || null;
+    if (before && data.dependsOn !== undefined && (data.dependsOn || null) !== before.dependsOn) {
+      issues.dependsOn = "What a field depends on can't change. Archive it and add a new field instead.";
+    }
+    const parentField = dependsOn ? siblings.find((f) => f.key === dependsOn) : undefined;
+    if (!before && dependsOn) {
+      if (!parentField || parentField.archivedAt !== null) issues.dependsOn = "Pick an active field to depend on";
+      else if (parentField.type !== "dropdown" || data.type !== "dropdown") issues.dependsOn = "Only dropdown fields can depend on each other";
+      else if (chainDepth(siblings, parentField.key) >= MAX_CHAIN_DEPTH) issues.dependsOn = `Fields can be linked at most ${MAX_CHAIN_DEPTH} levels deep`;
+    }
+
     const usesOptions = OPTION_TYPES.has(data.type);
-    const options = usesOptions ? resolveOptions(data.options, before?.options ?? []) : [];
+    const isChild = Boolean(dependsOn);
+    if (before && isChild) {
+      const known = new Map(before.options.map((o) => [o.value, o]));
+      const moved = data.options.find((o) => o.value && known.has(o.value) && o.parent && o.parent !== known.get(o.value)!.parent);
+      if (moved) issues.options = `"${moved.label}" can't move to another parent. Remove it and add a new option instead.`;
+    }
+    const options = usesOptions ? resolveOptions(data.options, before?.options ?? [], isChild) : [];
     if (usesOptions && options.length === 0) issues.options = "Add at least one option";
-    const labels = options.map((o) => o.label.toLowerCase());
-    if (new Set(labels).size !== labels.length) issues.options = "Two options have the same name";
+    // Names are unique per parent, so "Blue" can sit under both Corolla and Civic.
+    const labels = options.map((o) => `${o.parent ?? ""}\u0000${o.label.toLowerCase()}`);
+    if (new Set(labels).size !== labels.length) issues.options = isChild ? "Two options under the same parent have the same name" : "Two options have the same name";
+    if (isChild && parentField) {
+      const parentValues = new Set(parentField.options.map((o) => o.value));
+      const orphan = options.find((o) => !o.parent || !parentValues.has(o.parent));
+      if (orphan) issues.options = `Choose which ${parentField.label} "${orphan.label}" belongs under`;
+    } else if (!isChild && data.options.some((o) => o.parent)) {
+      issues.options = "Only a field that depends on another field has options under parents";
+    }
+
+    // A parent option that still has child options can't go: those options
+    // (and the tickets using them) would point at nothing. Archived children
+    // count too, so restoring one never brings back orphans.
+    if (before && usesOptions) {
+      const kept = new Set(options.map((o) => o.value));
+      const children = siblings.filter((f) => f.dependsOn === before.key);
+      for (const removed of before.options.filter((o) => !kept.has(o.value))) {
+        const child = children.find((c) => c.options.some((o) => o.parent === removed.value));
+        if (child) {
+          issues.options = `"${removed.label}" still has ${child.label} options under it, so it can't be removed. Remove those first, or rename it.`;
+          break;
+        }
+      }
+    }
 
     // An option that tickets still use can't disappear: their values would point at nothing.
     if (before && usesOptions) {
@@ -209,7 +274,7 @@ export async function save(actor: Actor, input: z.input<typeof SaveFieldInput>):
     const position = siblings.reduce((max, f) => Math.max(max, f.position + 1), 0);
     const [row] = await tx
       .insert(fieldDefinitions)
-      .values({ ...values, entity: data.entity, key, type: data.type, position })
+      .values({ ...values, entity: data.entity, key, type: data.type, position, dependsOn })
       .returning();
     await writeAdminEvent(tx, actor, { type: "field_created", entity: "field", entityId: row.id, newValue: toDto(row) });
     return toDto(row);
@@ -222,6 +287,20 @@ async function setArchived(actor: Actor, id: string, archived: boolean): Promise
     const [before] = await tx.select().from(fieldDefinitions).where(eq(fieldDefinitions.id, id));
     if (!before) throw new NotFound("Field not found");
     if ((before.archivedAt !== null) === archived) return toDto(before); // already there; nothing to record
+
+    if (archived) {
+      const [child] = await tx
+        .select({ label: fieldDefinitions.label })
+        .from(fieldDefinitions)
+        .where(and(eq(fieldDefinitions.dependsOn, before.key), eq(fieldDefinitions.entity, before.entity), sql`${fieldDefinitions.archivedAt} is null`));
+      if (child) throw new ValidationFailed({ id: `${child.label} depends on this field. Archive ${child.label} first.` });
+    } else if (before.dependsOn) {
+      const [parent] = await tx
+        .select({ label: fieldDefinitions.label, archivedAt: fieldDefinitions.archivedAt })
+        .from(fieldDefinitions)
+        .where(and(eq(fieldDefinitions.key, before.dependsOn), eq(fieldDefinitions.entity, before.entity)));
+      if (parent?.archivedAt) throw new ValidationFailed({ id: `This field depends on ${parent.label}. Restore ${parent.label} first.` });
+    }
 
     if (!archived) {
       const clash = await tx

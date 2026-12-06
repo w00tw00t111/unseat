@@ -1,4 +1,4 @@
-// Saved reports, dashboards and TV wallboards.
+// Saved reports, dashboards, TV wallboards and saved ticket views.
 //
 // Reports and dashboards are private to whoever made them unless an admin
 // shares them with everyone. "Private" means hidden from admins too, the same
@@ -6,7 +6,7 @@
 // tables only record who made each item and who can see it.
 
 import { sql } from "drizzle-orm";
-import { check, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { boolean, check, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { id, timestamps } from "./columns";
 import { users } from "./auth";
 import { DASHBOARD_TILE_SIZES, ITEM_VISIBILITIES } from "./enums";
@@ -99,4 +99,47 @@ export const wallboards = pgTable(
     ...timestamps(),
   },
   (t) => [check("wallboards_refresh_range", sql`${t.refreshSeconds} between 30 and 600`)],
+);
+
+// Saved ticket views ("My old tickets", "Urgent aged tickets"). Filters use
+// the workflow condition format, so every field works the same in views,
+// workflows and SLA policies (Rule 7). Dynamic values are stored as tokens
+// ({ "$me": true }, { "$daysAgo": 30 }) and resolved for whoever is looking.
+export const ticketViews = pgTable(
+  "ticket_views",
+  {
+    id: id(),
+    name: text("name").notNull(),
+    visibility: text("visibility", { enum: ITEM_VISIBILITIES }).notNull().default("private"),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    conditions: jsonb("conditions").notNull(),
+    sort: jsonb("sort").notNull().default(sql`'{}'::jsonb`),
+    // The team's order for shared views.
+    position: integer("position").notNull().default(0),
+    ...timestamps(),
+  },
+  (t) => [
+    index("ticket_views_created_by_idx").on(t.createdBy),
+    index("ticket_views_visibility_idx").on(t.visibility),
+    check("ticket_views_visibility_check", sql`${t.visibility} in ('private', 'shared')`),
+    check("ticket_views_name_length", sql`char_length(${t.name}) between 1 and 120`),
+  ],
+);
+
+// Each person's own order, hidden views and default view.
+export const ticketViewPrefs = pgTable(
+  "ticket_view_prefs",
+  {
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    viewId: uuid("view_id").notNull().references(() => ticketViews.id, { onDelete: "cascade" }),
+    position: integer("position").notNull().default(0),
+    hidden: boolean("hidden").notNull().default(false),
+    isDefault: boolean("is_default").notNull().default(false),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.viewId] }),
+    // One default view per person.
+    uniqueIndex("ticket_view_prefs_one_default_uidx").on(t.userId).where(sql`${t.isDefault}`),
+  ],
 );

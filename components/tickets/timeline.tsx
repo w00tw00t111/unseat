@@ -48,12 +48,23 @@ function describe(event: EventItem, ctx: TimelineContext): string | null {
         return `changed priority to ${PRIORITY_LABEL[event.newValue as keyof typeof PRIORITY_LABEL] ?? label(event.newValue)}`;
       }
       if (event.field === "summary") return event.newValue ? "updated the summary" : "cleared the summary";
+      // Teams are called departments on screen. Names are stored with the event, so a renamed or archived one still reads right.
+      if (event.field === "team") {
+        const to = typeof event.meta?.newName === "string" ? event.meta.newName : null;
+        if (typeof event.meta?.oldName === "string" && to) return `changed department from ${event.meta.oldName} to ${to}`;
+        return to ? `moved to ${to} department` : "changed department";
+      }
       return `set ${event.field} to ${label(event.newValue)}`;
     }
     case "custom_field_changed": {
       const def = ctx.fields.find((f) => f.key === event.field);
       const name = def?.label ?? event.field;
-      if (event.newValue === null || event.newValue === undefined) return `cleared ${name}`;
+      if (event.newValue === null || event.newValue === undefined) {
+        // A dependent dropdown cleared because its parent changed (Model when Make changes).
+        const parentKey = event.meta?.cleared === "parent_changed" ? event.meta.parent : undefined;
+        const parent = typeof parentKey === "string" ? (ctx.fields.find((f) => f.key === parentKey)?.label ?? parentKey) : null;
+        return parent ? `cleared ${name} because ${parent} changed` : `cleared ${name}`;
+      }
       return `set ${name} to ${def ? formatFieldValue(def, event.newValue) : label(event.newValue)}`;
     }
     case "tag_added":
@@ -78,6 +89,14 @@ function describe(event: EventItem, ctx: TimelineContext): string | null {
     }
     case "action_proposed":
       return "proposed an action for approval";
+    case "collaborator_added": {
+      const name = typeof event.meta?.name === "string" ? event.meta.name : person(event.newValue);
+      return event.actorName === name ? "joined this ticket" : `added ${name} to this ticket`;
+    }
+    case "collaborator_removed": {
+      const name = typeof event.meta?.name === "string" ? event.meta.name : person(event.oldValue);
+      return event.actorName === name ? "left this ticket" : `took ${name} off this ticket`;
+    }
     case "sla_applied":
     case "sla_warning":
     case "sla_breached":

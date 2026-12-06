@@ -15,7 +15,16 @@ const LINKS = [
   { href: "/settings/general", match: "/settings", label: "Settings", Icon: Settings, adminOnly: true },
 ] as const;
 
-export function NavLinks({ isAdmin, className }: { isAdmin: boolean; className?: string }) {
+export function NavLinks({
+  isAdmin,
+  className,
+  ticketsChildren,
+}: {
+  isAdmin: boolean;
+  className?: string;
+  /** Shown under Tickets on wider screens: the saved views list. */
+  ticketsChildren?: React.ReactNode;
+}) {
   const pathname = usePathname();
   return (
     <nav aria-label="Main" className={className}>
@@ -37,6 +46,7 @@ export function NavLinks({ isAdmin, className }: { isAdmin: boolean; className?:
                 <Icon aria-hidden className="size-4 shrink-0" />
                 {label}
               </Link>
+              {href === "/tickets" && ticketsChildren && <div className="hidden md:block">{ticketsChildren}</div>}
             </li>
           );
         })}

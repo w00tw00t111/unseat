@@ -21,6 +21,9 @@ import { NotFound } from "@/lib/errors";
 import { formatFieldValue } from "@/lib/fields/schema";
 import * as ai from "@/lib/services/ai";
 import * as attachments from "@/lib/services/attachments";
+import * as collaborators from "@/lib/services/collaborators";
+import * as teams from "@/lib/services/teams";
+import * as ticketTeams from "@/lib/services/ticket-teams";
 import * as tickets from "@/lib/services/tickets";
 import { getSetting } from "@/lib/settings";
 
@@ -50,12 +53,17 @@ export default async function TicketPage({ params }: PageProps<"/tickets/[number
     if (err instanceof NotFound) notFound();
     throw err;
   }
-  const [items, defs, assignees, org, aiStatus] = await Promise.all([
+  const [items, defs, assignees, org, aiStatus, departments, keepsAccess, people] = await Promise.all([
     tickets.timeline(actor, { number }),
     tickets.activeTicketFields(),
-    tickets.listAssignees(actor),
+    // The ticket department's members first.
+    tickets.listAssignees(actor, { teamId: ticket.team?.id }),
     getSetting("org"),
     ai.getAiStatus(),
+    teams.listTeams(actor),
+    // Which departments the agent could move it to and still see it (the move warning).
+    ticketTeams.teamsKeepingAccess(actor, { number }),
+    collaborators.listCollaborators(actor, { number }),
   ]);
   const timeZone = org.timezone;
 
@@ -64,11 +72,12 @@ export default async function TicketPage({ params }: PageProps<"/tickets/[number
     label: d.label,
     type: d.type,
     options: d.options,
+    dependsOn: d.dependsOn,
     description: d.description,
     requiredToResolve: d.requiredToResolve,
     requiredForAgents: d.requiredForAgents,
   }));
-  const people = Object.fromEntries(assignees.map((a) => [a.id, a.name]));
+  const names = Object.fromEntries(assignees.map((a) => [a.id, a.name]));
   const customChips = fields
     .map((f) => ({ field: f, text: formatFieldValue(f, ticket.custom[f.key]) }))
     .filter((c) => c.text);
@@ -113,7 +122,7 @@ export default async function TicketPage({ params }: PageProps<"/tickets/[number
 
       <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="min-w-0">
-          <Timeline items={items} ctx={{ fields, people, requesterName: ticket.requester.name, timeZone, isAdmin: user.role === "admin" }} />
+          <Timeline items={items} ctx={{ fields, people: names, requesterName: ticket.requester.name, timeZone, isAdmin: user.role === "admin" }} />
           <div className="mt-3">
             <ReplyBox
               number={ticket.number}
@@ -128,7 +137,15 @@ export default async function TicketPage({ params }: PageProps<"/tickets/[number
           </div>
         </div>
         <div className="lg:sticky lg:top-6 lg:self-start">
-          <TicketSidebar ticket={ticket} fields={fields} assignees={assignees} currentUserId={user.id} />
+          <TicketSidebar
+            ticket={ticket}
+            fields={fields}
+            assignees={assignees}
+            currentUserId={user.id}
+            departments={departments.map((d) => ({ id: d.id, name: d.name, label: d.label, depth: d.depth }))}
+            keepsAccess={keepsAccess}
+            collaborators={people.map((p) => ({ id: p.id, name: p.name }))}
+          />
         </div>
       </div>
     </div>

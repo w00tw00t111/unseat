@@ -7,6 +7,7 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { promisify } from "node:util";
 import postgres from "postgres";
+import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { systemActor, userActor, type Actor } from "@/lib/auth/actor";
 import type { Db } from "@/lib/db/client";
@@ -94,6 +95,14 @@ describe("reports", () => {
       { ticketId: ids.T1, step: "kb_search", provider: "postgres", model: "full-text search", inputTokens: 0, outputTokens: 0, status: "ok", createdAt: at(ids.T1, 10, 0) },
       { ticketId: ids.T7, step: "triage", provider: "anthropic", model: "claude-haiku-5-5", inputTokens: 9999, outputTokens: 9999, status: "ok", createdAt: new Date(now - 40 * DAY) },
     ]);
+  });
+
+  // Like a real install: every ticket sits in the default department and every
+  // agent belongs to it, so agents see these tickets (reports are scoped by department).
+  beforeAll(async () => {
+    await db.execute(sql`update tickets set team_id = '00000000-0000-4000-8000-00000000c001' where team_id is null`);
+    await db.execute(sql`insert into team_members (team_id, user_id)
+      select '00000000-0000-4000-8000-00000000c001', id from users where role in ('agent', 'admin') on conflict do nothing`);
   });
 
   afterAll(async () => {

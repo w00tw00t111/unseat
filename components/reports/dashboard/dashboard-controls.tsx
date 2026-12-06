@@ -144,7 +144,7 @@ export function DashboardMenu({ dashboard }: { dashboard: DashboardDto }) {
           </DropdownMenuItem>
           {dashboard.canShare &&
             (dashboard.visibility === "private" ? (
-              <DropdownMenuItem onClick={() => run(() => setDashboardVisibilityAction(dashboard.id, "shared"))}>Share with the team</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => run(() => setDashboardVisibilityAction(dashboard.id, "shared"))}>Share with everyone</DropdownMenuItem>
             ) : (
               <DropdownMenuItem onClick={() => run(() => setDashboardVisibilityAction(dashboard.id, "private"))}>Stop sharing</DropdownMenuItem>
             ))}
@@ -218,7 +218,7 @@ export function DashboardNameDialog({ open, onOpenChange, dashboard, isAdmin }: 
             <label className="flex items-start gap-2.5 text-[0.85rem]">
               <Checkbox name="shared" className="mt-0.5" />
               <span>
-                Share with the team
+                Share with everyone
                 <span className="block text-[0.78rem] text-muted-foreground">A shared dashboard can only show shared reports.</span>
               </span>
             </label>

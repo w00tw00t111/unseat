@@ -4,7 +4,7 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { systemActor, userActor, wallboardActor, type Actor } from "@/lib/auth/actor";
 import type { Db } from "@/lib/db/client";
@@ -69,6 +69,14 @@ describe("wallboards", () => {
       ])
       .returning({ id: tickets.id });
     await db.insert(messages).values({ ticketId: rows[4].id, channel: "email", direction: "out", visibility: "public", authorType: "agent", bodyText: "Done." });
+  });
+
+  // Like a real install: every ticket sits in the default department and every
+  // agent belongs to it, so agents see these tickets (reports are scoped by department).
+  beforeAll(async () => {
+    await db.execute(sql`update tickets set team_id = '00000000-0000-4000-8000-00000000c001' where team_id is null`);
+    await db.execute(sql`insert into team_members (team_id, user_id)
+      select '00000000-0000-4000-8000-00000000c001', id from users where role in ('agent', 'admin') on conflict do nothing`);
   });
 
   afterAll(async () => {

@@ -20,6 +20,8 @@ export const FieldFiltersInput = z.object({
   /** User ids; "none" means unassigned. */
   assigneeId: z.array(z.union([z.string().uuid(), z.literal("none")])).optional(),
   channel: z.array(z.enum(CHANNELS)).optional(),
+  /** Department ids, sub-departments included; "none" means no department. */
+  team: z.array(z.union([z.string().uuid(), z.literal("none")])).max(50).optional(),
   tag: z.string().max(50).optional(),
   /** Any custom field by key. A list means "any of". */
   custom: z.record(z.string(), CustomFilterValue).optional(),

@@ -102,3 +102,32 @@ test("folds the field filters away on a phone", async ({ browser }) => {
   await expect(phone.getByRole("button", { name: "Filters (1)" })).toHaveAttribute("aria-expanded", "true");
   await phone.close();
 });
+
+test("switches Volume between days and weeks, and keeps the choice in the URL", async () => {
+  await page.goto("/reports?range=30d");
+  const toggle = page.getByRole("group", { name: "Count per" });
+  await expect(toggle.getByRole("link", { name: "Day" })).toHaveAttribute("aria-current", "true");
+  await toggle.getByRole("link", { name: "Week" }).click();
+  await expect(page).toHaveURL(/over=week/);
+  await expect(page.getByRole("img", { name: /Tickets created and resolved per week/ })).toBeVisible();
+  await expect(toggle.getByRole("link", { name: "Week" })).toHaveAttribute("aria-current", "true");
+  // The CSV and a regrouping keep it.
+  await expect(page.getByRole("link", { name: "Export volume as CSV" })).toHaveAttribute("href", /over=week/);
+  await page.getByLabel("Group by").selectOption("priority");
+  await expect(page).toHaveURL(/groupBy=priority/);
+  await expect(page).toHaveURL(/over=week/);
+});
+
+test("names the oldest open ticket and links to it", async () => {
+  await page.goto("/reports");
+  const oldest = page.getByTestId("oldest-open");
+  // Wait for the card's numbers, then skip only if nothing is open.
+  await expect(page.getByRole("list", { name: "Open tickets by age" })).toBeVisible();
+  test.skip((await oldest.count()) === 0, "No open tickets");
+  await expect(oldest).toHaveText(/^Oldest open ticket: [\d.]+[smhd] #\d+$/);
+  const link = oldest.getByRole("link");
+  const href = await link.getAttribute("href");
+  expect(href).toMatch(/^\/tickets\/\d+$/);
+  await link.click();
+  await expect(page).toHaveURL(href!);
+});

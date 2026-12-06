@@ -1,7 +1,7 @@
 "use client";
 
-// The AI settings form: provider, key, model, connection test, auto-send and
-// the price table. Used on Settings > AI and embedded in the setup wizard.
+// The AI settings form: provider, key, model, connection test, auto-send,
+// department routing and the price table. Used on Settings > AI and embedded in the setup wizard.
 //
 // The saved key never reaches the browser: the form only knows its last 4
 // characters. Leaving the key field empty keeps the saved key.
@@ -49,6 +49,7 @@ export function AiSettingsForm({
   const [apiKey, setApiKey] = useState("");
   const [autoSend, setAutoSend] = useState(initial.autoSend);
   const [threshold, setThreshold] = useState(initial.autoSendThreshold);
+  const [routeToTeam, setRouteToTeam] = useState(initial.routeToTeam);
   const [test, setTest] = useState<{ ok: boolean; message: string } | null>(null);
   const [testing, startTest] = useTransition();
 
@@ -176,25 +177,10 @@ export function AiSettingsForm({
 
       <fieldset className={CARD} disabled={pending}>
         <legend className="px-1 text-sm font-medium">Automatic replies</legend>
-        <label className="flex min-h-11 cursor-pointer items-start gap-3">
-          <input type="checkbox" name="autoSend" checked={autoSend} onChange={(e) => setAutoSend(e.target.checked)} className="peer sr-only" role="switch" aria-checked={autoSend} />
-          <span
-            aria-hidden
-            className={cn(
-              "relative mt-0.5 h-5 w-9 shrink-0 rounded-full bg-input transition-colors duration-150",
-              "peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-card",
-              "after:absolute after:top-0.5 after:left-0.5 after:size-4 after:rounded-full after:bg-card after:shadow-sm after:transition-transform after:duration-200 after:ease-[var(--ease-out)]",
-              autoSend && "bg-success after:translate-x-4",
-            )}
-          />
-          <span className="grid gap-0.5">
-            <span className="text-sm font-medium">Let the AI send answers by itself</span>
-            <span className="text-[0.8rem] leading-snug text-muted-foreground">
-              Off: the AI only writes drafts for an agent to send. On: it replies when the answer comes from a published
-              article, cites it, and is at least as confident as the threshold below.
-            </span>
-          </span>
-        </label>
+        <SwitchRow name="autoSend" checked={autoSend} onChange={setAutoSend} label="Let the AI send answers by itself">
+          Off: the AI only writes drafts for an agent to send. On: it replies when the answer comes from a published
+          article, cites it, and is at least as confident as the threshold below.
+        </SwitchRow>
 
         <div className={cn("grid gap-2", !autoSend && "opacity-60")}>
           <div className="flex items-center justify-between">
@@ -218,6 +204,15 @@ export function AiSettingsForm({
           />
           <p className="text-[0.78rem] text-muted-foreground">Higher means fewer automatic replies and more drafts. 80% is a good start.</p>
         </div>
+      </fieldset>
+
+      <fieldset className={CARD} disabled={pending}>
+        <legend className="px-1 text-sm font-medium">Department routing</legend>
+        <SwitchRow name="routeToTeam" checked={routeToTeam} onChange={setRouteToTeam} label="AI may route tickets to a department">
+          New tickets land in the default department. On: the AI may move a ticket from there to the department whose
+          work it is. It only picks from active departments, never creates them or changes who is in them, and leaves
+          tickets a person or workflow already moved.
+        </SwitchRow>
       </fieldset>
 
       <fieldset className={CARD} disabled={pending}>
@@ -279,5 +274,39 @@ export function AiSettingsForm({
         </Button>
       </div>
     </form>
+  );
+}
+
+/** An on/off switch with a label and an explanation (a real checkbox, so the form posts "on"). */
+function SwitchRow({
+  name,
+  checked,
+  onChange,
+  label,
+  children,
+}: {
+  name: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <label className="flex min-h-11 cursor-pointer items-start gap-3">
+      <input type="checkbox" name={name} checked={checked} onChange={(e) => onChange(e.target.checked)} className="peer sr-only" role="switch" aria-checked={checked} />
+      <span
+        aria-hidden
+        className={cn(
+          "relative mt-0.5 h-5 w-9 shrink-0 rounded-full bg-input transition-colors duration-150",
+          "peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-card",
+          "after:absolute after:top-0.5 after:left-0.5 after:size-4 after:rounded-full after:bg-card after:shadow-sm after:transition-transform after:duration-200 after:ease-[var(--ease-out)]",
+          checked && "bg-success after:translate-x-4",
+        )}
+      />
+      <span className="grid gap-0.5">
+        <span className="text-sm font-medium">{label}</span>
+        <span className="text-[0.8rem] leading-snug text-muted-foreground">{children}</span>
+      </span>
+    </label>
   );
 }

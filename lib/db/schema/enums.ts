@@ -39,6 +39,8 @@ export const TICKET_EVENT_TYPES = [
   "sla_resumed",
   "resolved",
   "reopened",
+  "collaborator_added",
+  "collaborator_removed",
 ] as const;
 
 export const ADMIN_EVENT_ENTITIES = [
@@ -52,7 +54,11 @@ export const ADMIN_EVENT_ENTITIES = [
   "report",
   "dashboard",
   "wallboard",
+  "view",
+  "team",
 ] as const;
+
+export const TEAM_ROLES = ["member", "lead"] as const;
 
 export const FIELD_ENTITIES = ["ticket", "user"] as const;
 export const FIELD_TYPES = [
@@ -90,6 +96,7 @@ export const NOTIFICATION_TYPES = [
   "requester_replied",
   "sla_warning",
   "sla_breached",
+  "collaborator_added",
 ] as const;
 
 // Saved reports and dashboards: private to their creator, or shared with everyone by an admin.

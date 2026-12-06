@@ -11,7 +11,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { aiActor, systemActor, userActor, workflowActor, type Actor } from "@/lib/auth/actor";
 import type { Db } from "@/lib/db/client";
-import { aiRuns, jobs, messages, ticketEvents, tickets, users } from "@/lib/db/schema";
+import { aiRuns, jobs, messages, teamMembers, teams, ticketEvents, tickets, users } from "@/lib/db/schema";
 import { createTempDatabase } from "@/test/temp-database";
 
 // Wrap the mock provider so the test can read every prompt it receives and
@@ -68,6 +68,9 @@ describe("AI helpers for agents (summarize, improve reply)", () => {
       .values({ email: "sam@acme-robotics.example", name: "Sam Rivera", role: "agent" })
       .returning({ id: users.id });
     agent = userActor({ id: sam.id, role: "agent" });
+    // Agents see only their departments' tickets: Sam works in the default one, where new tickets land.
+    const [desk] = await db.select({ id: teams.id }).from(teams).where(eq(teams.isDefault, true));
+    await db.insert(teamMembers).values({ teamId: desk.id, userId: sam.id });
 
     const created = await ticketsService.create(systemActor(), {
       subject: "VPN keeps dropping",

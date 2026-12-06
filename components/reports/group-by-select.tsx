@@ -6,6 +6,7 @@
 
 import { useRef } from "react";
 import { Select } from "@/components/shell/form-controls";
+import { useSubmitEarlyChanges } from "./use-early-changes";
 
 export function GroupBySelect({
   value,
@@ -18,6 +19,7 @@ export function GroupBySelect({
   options: { value: string; label: string }[];
 }) {
   const form = useRef<HTMLFormElement>(null);
+  useSubmitEarlyChanges(form);
   return (
     <form ref={form} action="/reports#breakdown" className="flex items-center gap-2">
       {keep.map(([name, v], i) => (

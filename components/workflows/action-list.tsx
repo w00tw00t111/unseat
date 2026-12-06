@@ -24,7 +24,7 @@ type Props = {
   issues?: Record<string, string>;
 };
 
-/** Fields a set_field action can change: status, priority, category and active custom fields. */
+/** Fields a set_field action can change: status, priority, category, department and active custom fields. */
 function settableFields(fields: FieldInfo[]): FieldInfo[] {
   return fields.filter((f) => (SETTABLE_BUILTINS as readonly string[]).includes(f.field) || (f.custom && !f.archived));
 }

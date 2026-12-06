@@ -19,6 +19,7 @@
 
 import { z } from "zod";
 import { AI_STATES, CHANNELS, RESOLVED_BY, TICKET_PRIORITIES, TICKET_STATUSES } from "@/lib/db/schema/enums";
+import type { SlaStatus } from "./sla-status";
 
 // ---------------------------------------------------------------------------
 // Operators and value types
@@ -62,8 +63,10 @@ export const OP_LABELS: Record<Op, string> = {
  * - boolean: checkboxes
  * - list: several values (tags, multi-select)
  * - user: a user id (assignee, agent fields)
+ * - team: a department id; a condition on a department also matches its
+ *   sub-departments ("department is IT" includes IT › Network)
  */
-export const VALUE_TYPES = ["text", "enum", "number", "date", "boolean", "list", "user"] as const;
+export const VALUE_TYPES = ["text", "enum", "number", "date", "boolean", "list", "user", "team"] as const;
 export type ValueType = (typeof VALUE_TYPES)[number];
 
 /** Which operators make sense for each value type (the builder offers only these). */
@@ -75,6 +78,7 @@ export const OPS_BY_TYPE: Record<ValueType, readonly Op[]> = {
   boolean: ["eq", "neq", "changed_to"],
   list: ["contains", "not_contains", "eq", "in", "not_in", "is_empty", "is_not_empty", "changed_to"],
   user: ["eq", "neq", "in", "not_in", "is_empty", "is_not_empty", "changed_to"],
+  team: ["eq", "neq", "in", "not_in", "is_empty", "is_not_empty", "changed_to"],
 };
 
 /** Operators that take no value. */
@@ -86,8 +90,33 @@ const LIST_VALUE_OPS: ReadonlySet<Op> = new Set<Op>(["in", "not_in"]);
 // Schema
 // ---------------------------------------------------------------------------
 
-const ScalarValue = z.union([z.string().max(500), z.number(), z.boolean(), z.null()]);
+/**
+ * Values that mean something different for each look at the tickets, so a
+ * saved view or rule never freezes them:
+ * - { "$me": true }: the person looking (an agent's own tickets). For the
+ *   system, workflows and the AI it's nobody, so it matches no one.
+ * - { "$daysAgo": 30 }: the time exactly 30 days before now, for dates
+ *   ("created before 30 days ago" = older than 30 days).
+ * - { "$myTeams": true }: the departments of the person looking (and, like
+ *   every department condition, their sub-departments). Used inside "is any
+ *   of" / "is none of" on the department field.
+ */
+export type ValueToken = { $me: true } | { $daysAgo: number } | { $myTeams: true };
+/** Up to ten years back. */
+export const MAX_DAYS_AGO = 3650;
+
+const TokenValue = z.union([
+  z.strictObject({ $me: z.literal(true) }),
+  z.strictObject({ $daysAgo: z.number().int().min(0).max(MAX_DAYS_AGO) }),
+  z.strictObject({ $myTeams: z.literal(true) }),
+]);
+
+const ScalarValue = z.union([z.string().max(500), z.number(), z.boolean(), z.null(), TokenValue]);
 type ScalarValue = z.infer<typeof ScalarValue>;
+
+export function isToken(value: unknown): value is ValueToken {
+  return typeof value === "object" && value !== null && !Array.isArray(value) && ("$me" in value || "$daysAgo" in value || "$myTeams" in value);
+}
 
 export type Condition = {
   /** A built-in field ("priority") or a custom field ("custom.device_type"). */
@@ -175,13 +204,26 @@ export type FieldInfo = {
   custom: boolean;
   /** Archived custom fields stay valid in old rules but aren't offered for new ones. */
   archived?: boolean;
+  /** For the department field: every department (archived ones too) and its parent, for roll-up. */
+  parents?: Readonly<Record<string, string | null>>;
 };
+
+/** A department as the catalog needs it. */
+export type TeamNode = { id: string; parentId: string | null; label: string; archived: boolean };
 
 export type FieldCatalog = Record<string, FieldInfo>;
 
 function enumOptions(values: readonly string[]): FieldOption[] {
   return values.map((value) => ({ value, label: value.charAt(0).toUpperCase() + value.slice(1).replace(/_/g, " ") }));
 }
+
+/**
+ * Fields a condition can read but a rule can't watch change: "Last updated"
+ * moves with every change, and the SLA status moves with the clock. The
+ * workflow engine leaves them out of "what changed", and "changed to" on
+ * them is refused.
+ */
+export const WATCH_ONLY_FIELDS: ReadonlySet<string> = new Set(["updated_at", "sla_status"]);
 
 /** Every built-in ticket field conditions can use. Keys match loadTicketFacts. */
 export const BUILTIN_FIELDS: readonly FieldInfo[] = [
@@ -198,10 +240,26 @@ export const BUILTIN_FIELDS: readonly FieldInfo[] = [
   { field: "ai_state", label: "AI state", type: "enum", options: enumOptions(AI_STATES), custom: false },
   { field: "resolved_by", label: "Resolved by", type: "enum", options: enumOptions(RESOLVED_BY), custom: false },
   { field: "created_at", label: "Created", type: "date", custom: false },
+  { field: "updated_at", label: "Last updated", type: "date", custom: false }, // see WATCH_ONLY_FIELDS
+  // Called "Department" in the app; matches sub-departments too (roll-up).
+  { field: "team", label: "Department", type: "team", custom: false },
   { field: "first_response_at", label: "First response", type: "date", custom: false },
   { field: "resolved_at", label: "Resolved", type: "date", custom: false },
   { field: "first_response_breached", label: "First response SLA breached", type: "boolean", custom: false },
   { field: "resolution_breached", label: "Resolution SLA breached", type: "boolean", custom: false },
+  // Where the ticket stands against its SLA right now (lib/workflows/sla-status.ts).
+  {
+    field: "sla_status",
+    label: "SLA",
+    type: "enum",
+    options: [
+      { value: "on_track", label: "On track" },
+      { value: "breaching_soon", label: "Breaching soon" },
+      { value: "breached", label: "Breached" },
+      { value: "met", label: "Met" },
+    ] satisfies { value: SlaStatus; label: string }[],
+    custom: false,
+  },
 ];
 
 /** The parts of a custom field definition the catalog needs. */
@@ -235,10 +293,19 @@ export function valueTypeForFieldType(fieldType: string): ValueType {
   }
 }
 
-/** Built-in fields plus the given custom fields (archived ones included). */
-export function buildFieldCatalog(customDefs: readonly CustomFieldDef[]): FieldCatalog {
+/**
+ * Built-in fields plus the given custom fields (archived ones included).
+ * `teams` (in tree order) gives the department field its options (active
+ * departments) and its tree for roll-up.
+ */
+export function buildFieldCatalog(customDefs: readonly CustomFieldDef[], teams: readonly TeamNode[] = []): FieldCatalog {
   const catalog: FieldCatalog = {};
   for (const info of BUILTIN_FIELDS) catalog[info.field] = info;
+  catalog.team = {
+    ...catalog.team,
+    options: teams.filter((t) => !t.archived).map((t) => ({ value: t.id, label: t.label })),
+    parents: Object.fromEntries(teams.map((t) => [t.id.toLowerCase(), t.parentId?.toLowerCase() ?? null])),
+  };
   for (const def of customDefs) {
     const field = `custom.${def.key}`;
     catalog[field] = {
@@ -264,6 +331,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Why a single value doesn't fit the field, or null when it does. */
 function checkScalar(info: FieldInfo, value: unknown): string | null {
+  if (isToken(value)) {
+    if ("$me" in value) return info.type === "user" ? null : `"Me" only works with people fields.`;
+    if ("$myTeams" in value) return info.type === "team" ? null : `"My departments" only works with the department field.`;
+    return info.type === "date" ? null : `"Days ago" only works with dates.`;
+  }
   if (value === null || value === undefined || value === "") return "Enter a value.";
   switch (info.type) {
     case "number":
@@ -274,6 +346,9 @@ function checkScalar(info: FieldInfo, value: unknown): string | null {
       return typeof value === "boolean" || value === "true" || value === "false" ? null : "Choose yes or no.";
     case "user":
       return typeof value === "string" && UUID.test(value) ? null : "Choose a person.";
+    case "team":
+      if (typeof value !== "string" || !UUID.test(value)) return "Choose a department.";
+      return info.parents && !(value.toLowerCase() in info.parents) ? "That department doesn't exist." : null;
     case "enum":
       if (typeof value !== "string") return "Choose a value.";
       if (info.options && !info.options.some((o) => o.value.toLowerCase() === value.trim().toLowerCase())) {
@@ -306,7 +381,21 @@ export function validateConditions(conditions: Conditions, catalog: FieldCatalog
         return issues.push({ path: here, message: `${info.label} has no order, so "${OP_LABELS[node.op]}" doesn't work.` });
       }
       if (NO_VALUE_OPS.has(node.op)) return;
+      if (node.op === "changed_to" && WATCH_ONLY_FIELDS.has(node.field)) {
+        return issues.push({ path: here, message: `${info.label} isn't something a rule can watch change.` });
+      }
       if (node.op === "changed_to" && node.value === undefined) return; // "changed at all"
+      // "Changed to me" or "changed to 30 days ago" would mean nothing stable.
+      if (node.op === "changed_to" && (isToken(node.value) || (Array.isArray(node.value) && node.value.some(isToken)))) {
+        return issues.push({ path: here, message: `"${OP_LABELS[node.op]}" needs a fixed value.` });
+      }
+      const myTeams = isToken(node.value) ? "$myTeams" in node.value : Array.isArray(node.value) && node.value.some((v) => isToken(v) && "$myTeams" in v);
+      if (myTeams && node.op !== "in" && node.op !== "not_in") {
+        return issues.push({ path: here, message: `"My departments" works with "is any of" and "is none of".` });
+      }
+      if (isToken(node.value) && "$daysAgo" in node.value && !["eq", "neq", "gt", "lt"].includes(node.op)) {
+        return issues.push({ path: here, message: `"Days ago" works with is, is not, before and after.` });
+      }
       // in / not_in take a list; so does "is" on a list field (the same set of values).
       if (LIST_VALUE_OPS.has(node.op) || (info.type === "list" && node.op === "eq")) {
         if (!Array.isArray(node.value) || node.value.length === 0) {
@@ -340,7 +429,8 @@ export type TicketFacts = {
 /** What an update changed, by field name (for changed_to). */
 export type FieldChanges = Record<string, { from: unknown; to: unknown }>;
 
-function toNumber(value: unknown): number | null {
+// Value helpers, shared with the SQL compiler (conditions-sql.ts) so both read values the same way.
+export function toNumber(value: unknown): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (typeof value === "string" && value.trim() !== "") {
     const n = Number(value);
@@ -349,35 +439,60 @@ function toNumber(value: unknown): number | null {
   return null;
 }
 
-function toTime(value: unknown): number | null {
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.getTime();
-  if (typeof value === "string" && value.trim() !== "") {
-    const t = Date.parse(value);
-    return Number.isNaN(t) ? null : t;
-  }
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  return null;
+/**
+ * The date formats conditions understand: a date ("2026-12-05", what date
+ * fields and the date picker hold), or a date and time with its offset
+ * ("2026-12-05T09:30:00.000Z", what ticket times look like). Anything else
+ * counts as no date. Formats without an offset would be read in the
+ * server's own timezone, so the same rule could match differently on
+ * another install, and the database couldn't read them the same way.
+ */
+const ISO_DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?(?:Z|[+-](\d{2}):(\d{2})))?$/;
+/** Years 1 to 9999, as milliseconds. */
+const EARLIEST = -62135596800000; // 0001-01-01T00:00:00Z
+const LATEST = 253402300799999; // 9999-12-31T23:59:59.999Z
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+  return [4, 6, 9, 11].includes(month) ? 30 : 31;
 }
 
-function toDay(value: unknown): string | null {
+export function toTime(value: unknown): number | null {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.getTime();
+  if (typeof value === "number") return Number.isFinite(value) && value >= EARLIEST && value <= LATEST ? value : null;
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  const m = ISO_DATE_TIME.exec(text);
+  if (!m) return null;
+  const [, year, month, day, hour, minute, second, offsetHours, offsetMinutes] = m.map(Number);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return null;
+  if (m[4] !== undefined && (hour > 23 || minute > 59 || (m[6] !== undefined && second > 59))) return null;
+  if (m[7] !== undefined && (offsetHours > 14 || offsetMinutes > 59)) return null;
+  const t = Date.parse(text);
+  return Number.isNaN(t) ? null : t;
+}
+
+export function toDay(value: unknown): string | null {
   const t = toTime(value);
   return t === null ? null : new Date(t).toISOString().slice(0, 10);
 }
 
-function toBool(value: unknown): boolean | null {
+export function toBool(value: unknown): boolean | null {
   if (typeof value === "boolean") return value;
   if (value === "true") return true;
   if (value === "false") return false;
   return null;
 }
 
-function toText(value: unknown): string | null {
-  if (value === null || value === undefined) return null;
+export function toText(value: unknown): string | null {
+  // Only plain values have text: a list or an object stored where text was
+  // expected counts as nothing, rather than as JavaScript's "a,b" or "[object Object]".
+  if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") return null;
   const text = String(value).trim().toLowerCase();
   return text === "" ? null : text;
 }
 
-function toList(value: unknown): string[] {
+export function toList(value: unknown): string[] {
   if (Array.isArray(value)) return value.map(toText).filter((v): v is string => v !== null);
   const single = toText(value);
   return single === null ? [] : [single];
@@ -437,11 +552,61 @@ function infoFor(catalog: FieldCatalog, field: string): FieldInfo {
   return catalog[field] ?? { field, label: field, type: "text", custom: field.startsWith("custom.") };
 }
 
+/**
+ * A department and every department above it, lower-case ids, nearest first.
+ * A condition on IT matches a ticket in IT › Network because IT is in
+ * Network's chain. Stops at a loop rather than spinning.
+ */
+export function teamChain(info: FieldInfo, teamId: unknown): string[] {
+  if (typeof teamId !== "string" || teamId.trim() === "") return [];
+  const chain: string[] = [];
+  let current: string | null | undefined = teamId.trim().toLowerCase();
+  while (current && !chain.includes(current)) {
+    chain.push(current);
+    current = info.parents?.[current];
+  }
+  return chain;
+}
+
+/** The department field: matches the department or anything below it. */
+function evaluateTeamCondition(info: FieldInfo, condition: Condition, fact: unknown, changes: FieldChanges | undefined): boolean {
+  const { op, value } = condition;
+  const wanted = wantedList(value)
+    .filter((v): v is string => typeof v === "string")
+    .map((v) => v.trim().toLowerCase());
+  const within = (teamId: unknown) => {
+    const chain = teamChain(info, teamId);
+    return wanted.some((w) => chain.includes(w));
+  };
+  switch (op) {
+    case "is_empty":
+      return isEmpty(fact);
+    case "is_not_empty":
+      return !isEmpty(fact);
+    case "eq":
+    case "in":
+      return within(fact);
+    case "neq":
+    case "not_in":
+      return !within(fact);
+    case "changed_to": {
+      const change = changes?.[condition.field];
+      if (!change) return false;
+      if (value === undefined) return true; // "changed at all"
+      // Moved into the department (or below it) from outside it.
+      return within(change.to) && !within(change.from);
+    }
+    default:
+      return false;
+  }
+}
+
 function evaluateCondition(condition: Condition, facts: TicketFacts, changes: FieldChanges | undefined): boolean {
   const info = infoFor(facts.catalog, condition.field);
   const known = condition.field in facts.catalog;
   const fact = known ? facts.values[condition.field] : undefined;
   const { op, value } = condition;
+  if (info.type === "team") return evaluateTeamCondition(info, condition, fact, changes);
 
   switch (op) {
     case "is_empty":
@@ -495,12 +660,62 @@ function evaluateNode(node: ConditionNode, facts: TicketFacts, changes: FieldCha
   return node.any.length === 0 || node.any.some((child) => evaluateNode(child, facts, changes));
 }
 
+/** Who is looking and when, for the "$me", "$myTeams" and "$daysAgo" tokens. */
+export type EvaluationContext = {
+  /** The person looking (a user actor's id); null or missing means nobody. */
+  me?: string | null;
+  /** The departments the person looking is in (not their sub-departments: roll-up adds those). */
+  myTeams?: readonly string[];
+  /** Defaults to the current time. */
+  now?: Date;
+};
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** One value with its token replaced; "$myTeams" becomes several values. */
+function resolveValue(value: ScalarValue, me: string | null, myTeams: readonly string[], now: Date): ScalarValue[] {
+  if (!isToken(value)) return [value];
+  if ("$me" in value) return [me];
+  if ("$myTeams" in value) return [...myTeams];
+  return [new Date(now.getTime() - value.$daysAgo * DAY_MS).toISOString()];
+}
+
+/**
+ * The same conditions with every token replaced by a plain value, for this
+ * person at this time. Both the JS evaluator and the SQL compiler
+ * (conditions-sql.ts) start from this, so they read tokens the same way.
+ */
+export function resolveTokens(conditions: Conditions, context: EvaluationContext = {}): Conditions {
+  const me = context.me ?? null;
+  const myTeams = context.myTeams ?? [];
+  const now = context.now ?? new Date();
+  const walk = (group: ConditionGroup): ConditionGroup => {
+    const mapped = children(group).map((node): ConditionNode => {
+      if (isGroup(node)) return walk(node);
+      if (node.value === undefined) return node;
+      if (Array.isArray(node.value)) return { ...node, value: node.value.flatMap((v) => resolveValue(v, me, myTeams, now)) };
+      // "$myTeams" stands for a list even where one value was expected.
+      const resolved = resolveValue(node.value, me, myTeams, now);
+      const value = isToken(node.value) && "$myTeams" in node.value ? resolved : resolved[0];
+      return { ...node, value };
+    });
+    return "all" in group ? { all: mapped } : { any: mapped };
+  };
+  return walk(conditions);
+}
+
 /**
  * True when the ticket matches. `changes` (what an update just changed) is
  * only needed for changed_to; without it, changed_to never matches.
+ * `context` says who "$me" is and when "now" is; without it, "$me" is nobody.
  */
-export function evaluateConditions(conditions: Conditions, facts: TicketFacts, changes?: FieldChanges): boolean {
-  return evaluateNode(conditions, facts, changes);
+export function evaluateConditions(
+  conditions: Conditions,
+  facts: TicketFacts,
+  changes?: FieldChanges,
+  context?: EvaluationContext,
+): boolean {
+  return evaluateNode(resolveTokens(conditions, context), facts, changes);
 }
 
 /** Every field name a rule mentions (to load only what's needed, or to explain a match). */

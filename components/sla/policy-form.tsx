@@ -152,7 +152,8 @@ export function PolicyForm({
             <ConditionBuilder
               value={draft.conditions}
               onChange={(c) => set("conditions", c)}
-              fields={catalog.fields}
+              // A policy is picked before the ticket has any SLA status, so "SLA" isn't offered here.
+              fields={catalog.fields.filter((f) => f.field !== "sla_status")}
               agents={catalog.agents}
               issues={issuesUnder(issues, "conditions")}
               idPrefix="sla-cond"

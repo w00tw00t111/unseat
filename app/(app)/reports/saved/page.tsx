@@ -77,12 +77,12 @@ export default async function SavedReportsPage({ searchParams }: PageProps<"/rep
         }
       />
 
-      <h2 className="mt-8 mb-2 text-[0.95rem] font-medium">Shared with the team</h2>
+      <h2 className="mt-8 mb-2 text-[0.95rem] font-medium">Shared with everyone</h2>
       <ItemList
         label="Shared reports"
         items={rows(shared.items)}
         more={moreLink("shared", shared.nextCursor)}
-        empty={user.role === "admin" ? "Share one of your reports and the whole team sees it here." : "When an admin shares a report, it shows up here."}
+        empty={user.role === "admin" ? "Share one of your reports and everyone sees it here." : "When an admin shares a report, it shows up here."}
       />
     </div>
   );

@@ -59,6 +59,9 @@ const ACCESS = /password|locked out|log ?in|sign ?in|mfa|two-factor|authenticato
 const NETWORK = /vpn|wi-?fi|network|internet|connect/i;
 const PRINTING = /printer|print|scan/i;
 
+type MockOption = string | { value: string; children?: Record<string, MockOption[]> };
+type MockTeam = { id: string; name: string; children?: MockTeam[] };
+
 function triage(user: string) {
   const text = customerText(user);
   const subject = /Subject: (.*)/.exec(text)?.[1]?.trim() ?? "";
@@ -73,20 +76,46 @@ function triage(user: string) {
 
   // Fill a dropdown when one of its options is mentioned in the email.
   const fieldsJson = /Fillable fields \(JSON\): (.*)/.exec(user)?.[1] ?? "[]";
-  let fields: { key: string; type: string; options?: string[] }[] = [];
+  let fields: { key: string; type: string; options?: MockOption[] }[] = [];
   try {
     fields = JSON.parse(fieldsJson);
   } catch {
     fields = [];
   }
+  // Dependent dropdowns arrive as a tree (each Make lists its Models under
+  // `children`). Like a careless model, the mock picks any mentioned value for
+  // each level, even one under a different parent: the guard must catch that.
+  const choices = new Map<string, string[]>();
+  const collect = (key: string, options: MockOption[]) => {
+    for (const option of options) {
+      const value = typeof option === "string" ? option : option.value;
+      choices.set(key, [...new Set([...(choices.get(key) ?? []), value])]);
+      if (typeof option !== "string") for (const [childKey, under] of Object.entries(option.children ?? {})) collect(childKey, under);
+    }
+  };
+  for (const field of fields) if (field.type === "dropdown" && Array.isArray(field.options)) collect(field.key, field.options);
   const custom: { key: string; value: string }[] = [];
-  for (const field of fields) {
-    if (field.type !== "dropdown" || !field.options) continue;
-    const hit = field.options.find((o) => new RegExp(`\\b${o.replace(/[^a-z0-9]/gi, ".?")}\\b`, "i").test(text));
-    if (hit) custom.push({ key: field.key, value: hit });
+  for (const [key, values] of choices) {
+    const hit = values.find((o) => new RegExp(`\\b${o.replace(/[^a-z0-9]/gi, ".?")}\\b`, "i").test(text));
+    if (hit) custom.push({ key, value: hit });
   }
 
+  // Route to a department named in the email (the most specific one), when a list is given.
+  let teams: MockTeam[] = [];
+  try {
+    teams = JSON.parse(/Departments \(JSON\): (.*)/.exec(user)?.[1] ?? "[]");
+  } catch {
+    teams = [];
+  }
+  const flat: MockTeam[] = [];
+  const walk = (list: MockTeam[]) => list.forEach((t) => (flat.push(t), walk(t.children ?? [])));
+  walk(teams);
+  // Case-sensitive, so a department called "IT" doesn't match the word "it".
+  const named = flat.filter((t) => new RegExp(`\\b${t.name.replace(/[^a-z0-9]/gi, ".?")}\\b`).test(text));
+  const department_id = named.length ? named[named.length - 1].id : null;
+
   return {
+    department_id,
     category,
     priority,
     urgency_reason: priority === "normal" ? "Routine request." : `Customer is blocked (${category.toLowerCase()}).`,

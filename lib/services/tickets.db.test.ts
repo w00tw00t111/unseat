@@ -8,7 +8,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readOutbox } from "@/lib/adapters/email/capture";
 import { aiActor, systemActor, userActor, type Actor } from "@/lib/auth/actor";
@@ -46,6 +46,8 @@ describe("tickets service", () => {
         { email: "leo@acme-robotics.example", name: "Leo Agent", role: "agent" },
       ])
       .returning();
+    // Like an install after migration 0013: every agent is in the default team ("Service Desk").
+    await db.execute(sql`insert into team_members (team_id, user_id) select '00000000-0000-4000-8000-00000000c001', id from users where role in ('agent', 'admin') on conflict do nothing`);
     agentId = a.id;
     otherAgentId = b.id;
     agent = userActor({ id: a.id, role: "agent" });
@@ -361,5 +363,94 @@ describe("tickets service", () => {
     expect(no.items.map((t) => t.number)).not.toContain(vip.number);
     const seats = await svc.list(agent, { view: "all", custom: { seats: "12" }, limit: 100 });
     expect(seats.items.map((t) => t.number)).toEqual([vip.number]);
+  });
+  it("sorts by last updated either way, paging with a cursor that never skips or repeats", async () => {
+    const tag = `sort${Date.now()}`;
+    const made = [];
+    for (const name of ["first", "second", "third"]) made.push(await newTicket(`${tag} ${name}`));
+    // Touch the first ticket last, so it's the most recently updated.
+    await svc.update(agent, { number: made[0].number, priority: "high" });
+
+    const pages = async (sort: { by: "created_at" | "updated_at"; dir: "asc" | "desc" }) => {
+      const seen: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await svc.list(agent, { search: tag, sort, limit: 1, cursor });
+        seen.push(...page.items.map((t) => t.subject.replace(`${tag} `, "")));
+        cursor = page.nextCursor ?? undefined;
+      } while (cursor);
+      return seen;
+    };
+    expect(await pages({ by: "updated_at", dir: "desc" })).toEqual(["first", "third", "second"]);
+    expect(await pages({ by: "updated_at", dir: "asc" })).toEqual(["second", "third", "first"]);
+    expect(await pages({ by: "created_at", dir: "asc" })).toEqual(["first", "second", "third"]);
+    expect(await pages({ by: "created_at", dir: "desc" })).toEqual(["third", "second", "first"]);
+
+    // A cursor from one sort can't be replayed on another.
+    const page = await svc.list(agent, { search: tag, sort: { by: "updated_at", dir: "desc" }, limit: 1 });
+    await expect(svc.list(agent, { search: tag, limit: 1, cursor: page.nextCursor! })).rejects.toBeInstanceOf(ValidationFailed);
+  });
+  describe("views and conditions", () => {
+    it("ANDs filter-bar conditions with the quick filters, and $me is whoever asks", async () => {
+      const tag = `cond${Date.now()}`;
+      const urgent = await newTicket(`${tag} urgent`);
+      const normal = await newTicket(`${tag} normal`);
+      await svc.update(agent, { number: urgent.number, priority: "urgent", assigneeId: agentId });
+      await svc.update(agent, { number: normal.number, assigneeId: agentId });
+
+      const conditions = { all: [{ field: "assignee", op: "eq" as const, value: { $me: true } }] };
+      const mine = await svc.list(agent, { search: tag, conditions });
+      expect(mine.items.map((t) => t.number).sort()).toEqual([urgent.number, normal.number].sort());
+      expect(mine.archivedFields).toEqual([]);
+      // The quick filter narrows the conditions further.
+      expect((await svc.list(agent, { search: tag, conditions, priority: ["urgent"] })).items.map((t) => t.number)).toEqual([urgent.number]);
+      // For another agent, $me means them: nothing of theirs here.
+      const other = userActor({ id: otherAgentId, role: "agent" });
+      expect((await svc.list(other, { search: tag, conditions })).items).toEqual([]);
+    });
+
+    it("lists a saved view with its own sort, and refuses a view and conditions together", async () => {
+      const views = await import("./views");
+      const tag = `view${Date.now()}`;
+      const first = await newTicket(`${tag} first`);
+      await newTicket(`${tag} second`);
+      const view = await views.createView(agent, {
+        name: `Oldest ${tag}`,
+        conditions: { all: [{ field: "status", op: "in", value: ["new", "open"] }] },
+        sort: { by: "created_at", dir: "asc" },
+      });
+      const page = await svc.list(agent, { search: tag, viewId: view.id });
+      expect(page.items.map((t) => t.subject)).toEqual([`${tag} first`, `${tag} second`]);
+      // An explicit sort wins over the view's.
+      const newest = await svc.list(agent, { search: tag, viewId: view.id, sort: { by: "created_at", dir: "desc" } });
+      expect(newest.items[1].number).toBe(first.number);
+
+      await expect(
+        svc.list(agent, { viewId: view.id, conditions: { all: [{ field: "status", op: "eq", value: "new" }] } }),
+      ).rejects.toBeInstanceOf(ValidationFailed);
+      // Someone else's private view doesn't exist for you.
+      await expect(svc.list(userActor({ id: otherAgentId, role: "agent" }), { viewId: view.id })).rejects.toBeInstanceOf(NotFound);
+    });
+
+    it("reports archived fields a view uses, which count as empty", async () => {
+      const views = await import("./views");
+      const tag = `arch${Date.now()}`;
+      const t = await newTicket(`${tag} one`);
+      const [field] = await db
+        .insert(fieldDefinitions)
+        .values({ key: `site_${Date.now()}`, label: "Site", type: "text", options: [] })
+        .returning();
+      await svc.update(agent, { number: t.number, custom: { [field.key]: "Leeds" } });
+      const view = await views.createView(agent, {
+        name: `By site ${tag}`,
+        conditions: { all: [{ field: `custom.${field.key}`, op: "eq", value: "Leeds" }] },
+      });
+      expect((await svc.list(agent, { search: tag, viewId: view.id })).items).toHaveLength(1);
+
+      await db.update(fieldDefinitions).set({ archivedAt: new Date() }).where(eq(fieldDefinitions.id, field.id));
+      const page = await svc.list(agent, { search: tag, viewId: view.id });
+      expect(page.items).toEqual([]);
+      expect(page.archivedFields).toEqual([expect.objectContaining({ label: "Site" })]);
+    });
   });
 });

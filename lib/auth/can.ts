@@ -22,10 +22,13 @@ export const ACTIONS = [
   "reports.read",
   "reports.private.manage", // a saved report or dashboard only its creator sees
   "reports.shared.manage", // one the whole team sees
+  "views.private.manage", // a saved ticket view only its creator sees
+  "views.shared.manage", // a saved ticket view the whole team sees
   "wallboards.manage",
   "wallboard.read", // view a wallboard (a TV screen showing live numbers)
   "settings.manage",
   "users.manage",
+  "teams.manage", // create, rename, move and archive teams; who is in them (admins)
   "workflows.manage",
   "sla.manage",
   "actions.approve", // approve a proposed privileged action (Rule 8)
@@ -36,9 +39,9 @@ export type Action = (typeof ACTIONS)[number];
 export type Resource = {
   /** For tickets: who requested it, so requesters can only see their own. */
   requesterId?: string | null;
-  /** For saved reports: who made it. Leave out when creating a new one. */
+  /** For saved reports and views: who made it. Leave out when creating a new one. */
   createdBy?: string | null;
-  /** For saved reports: private (its creator only) or shared (the team). */
+  /** For saved reports and views: private (its creator only) or shared (the team). */
   visibility?: "private" | "shared";
   /** For wallboard.read: which wallboard is being shown. */
   wallboardId?: string | null;
@@ -86,9 +89,11 @@ const SCOPE_ACTIONS: Record<Scope, readonly Action[]> = {
 };
 
 /**
- * A private saved report is its creator's alone: any agent or admin may make
- * one, but only the person who made it may change or delete it (admins
- * included; they manage shared items instead). A shared item never counts.
+ * A private saved report or ticket view is its creator's alone: any agent or
+ * admin may make one, but only the person who made it may see, change or
+ * delete it (admins included; they manage shared items instead). A shared
+ * item never counts, and neither does one whose creator was deleted
+ * (createdBy null).
  */
 function managesOwnPrivateItem(actor: Actor, resource: Resource): boolean {
   if (actor.type !== "user" || (actor.role !== "agent" && actor.role !== "admin") || !actor.id) return false;
@@ -100,7 +105,9 @@ function managesOwnPrivateItem(actor: Actor, resource: Resource): boolean {
 export function can(actor: Actor, action: Action, resource: Resource = {}): boolean {
   // Ownership rules come before the role shortcuts below ("admins do
   // everything" doesn't extend to someone else's private report).
-  if (action === "reports.private.manage" && actor.type !== "system") return managesOwnPrivateItem(actor, resource);
+  if ((action === "reports.private.manage" || action === "views.private.manage") && actor.type !== "system") {
+    return managesOwnPrivateItem(actor, resource);
+  }
 
   switch (actor.type) {
     case "system":

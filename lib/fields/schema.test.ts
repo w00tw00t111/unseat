@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCustomFieldSchema, formatFieldValue, missingRequiredToResolve, type FieldDefForSchema } from "./schema";
+import { buildCustomFieldSchema, buildCustomValuesSchema, formatFieldValue, missingRequiredToResolve, type FieldDefForSchema } from "./schema";
 import { slugifyFieldKey, uniqueFieldKey } from "./slug";
 
 const device: FieldDefForSchema = {
@@ -112,5 +112,44 @@ describe("field keys", () => {
   it("adds a suffix when a key is taken", () => {
     expect(uniqueFieldKey("device", ["device", "device_2"])).toBe("device_3");
     expect(uniqueFieldKey("device", [])).toBe("device");
+  });
+});
+
+describe("dependent dropdowns", () => {
+  const make: FieldDefForSchema = {
+    key: "make",
+    label: "Make",
+    type: "dropdown",
+    options: [
+      { value: "toyota", label: "Toyota" },
+      { value: "tesla", label: "Tesla" },
+    ],
+  };
+  const model: FieldDefForSchema = {
+    key: "model",
+    label: "Model",
+    type: "dropdown",
+    dependsOn: "make",
+    requiredToResolve: true,
+    options: [{ value: "corolla", label: "Corolla", parent: "toyota" }],
+  };
+  const chain = buildCustomValuesSchema([make, model]);
+
+  it("accepts a child under its parent and a parent alone", () => {
+    expect(chain.safeParse({ make: "toyota", model: "corolla" }).success).toBe(true);
+    expect(chain.safeParse({ make: "tesla" }).success).toBe(true);
+  });
+
+  it("rejects a child without its parent or under another parent", () => {
+    const orphan = chain.safeParse({ model: "corolla" });
+    expect(orphan.success).toBe(false);
+    expect(orphan.error?.issues[0]).toMatchObject({ path: ["model"], message: "Choose a Make first" });
+    expect(chain.safeParse({ make: "tesla", model: "corolla" }).error?.issues[0].message).toBe("Corolla isn't a Model of Tesla");
+  });
+
+  it("only requires a child to resolve when its parent value has children", () => {
+    expect(missingRequiredToResolve([make, model], { make: "toyota" })).toEqual(["Model"]);
+    expect(missingRequiredToResolve([make, model], { make: "tesla" })).toEqual([]);
+    expect(missingRequiredToResolve([make, model], {})).toEqual([]);
   });
 });
