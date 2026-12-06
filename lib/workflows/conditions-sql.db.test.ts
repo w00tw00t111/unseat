@@ -11,8 +11,8 @@ import { promisify } from "node:util";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { closeDb, type Db } from "@/lib/db/client";
-import { fieldDefinitions, teams, tickets, users } from "@/lib/db/schema";
-import { AI_STATES, CHANNELS, RESOLVED_BY, TICKET_PRIORITIES, TICKET_STATUSES } from "@/lib/db/schema/enums";
+import { fieldDefinitions, runbooks, teams, tickets, users } from "@/lib/db/schema";
+import { AI_STATES, CHANNELS, RESOLVED_BY, TICKET_ORIGINS, TICKET_PRIORITIES, TICKET_STATUSES } from "@/lib/db/schema/enums";
 import { createTempDatabase } from "@/test/temp-database";
 import {
   ConditionsSchema,
@@ -185,6 +185,9 @@ describe("conditions: SQL and JS agree", { timeout: 300_000 }, () => {
         resolutionDueAt: resDue === null ? null : at(resDue),
         resolutionWarnAt: resWarn === null ? null : at(resWarn),
         slaPausedAt: r.next() < 0.15 ? at(-HOUR) : null,
+        createdVia: r.pick(TICKET_ORIGINS),
+        confidential: r.next() < 0.3,
+        dueAt: r.next() < 0.5 ? null : at(Math.floor((r.next() - 0.5) * 20 * DAY)),
         custom,
       };
     });
@@ -192,7 +195,25 @@ describe("conditions: SQL and JS agree", { timeout: 300_000 }, () => {
     rows[0].createdAt = at(-30 * DAY);
     rows[1].createdAt = at(-30 * DAY - 1);
     rows[2].createdAt = at(-30 * DAY + 1);
-    await db.insert(tickets).values(rows);
+    const inserted = await db.insert(tickets).values(rows).returning({ id: tickets.id });
+    // Two runbooks (an active onboarding, a requested offboarding); other
+    // tickets join them as tasks, a few as plain members with no task key.
+    const [onboarding, offboarding] = await db
+      .insert(runbooks)
+      .values([
+        { ticketId: inserted[0].id, kind: "onboarding", state: "active", subject: { name: "Ari New" }, anchorDate: "2026-12-14" },
+        { ticketId: inserted[1].id, kind: "offboarding", state: "requested", subject: { name: "Bo Leaving" }, anchorDate: "2026-12-11" },
+      ])
+      .returning({ id: runbooks.id });
+    await db.execute(sql`update ${tickets} set runbook_id = ${onboarding.id} where id = ${inserted[0].id}`);
+    await db.execute(sql`update ${tickets} set runbook_id = ${offboarding.id} where id = ${inserted[1].id}`);
+    for (let i = 2; i < inserted.length; i++) {
+      const pick = r.next();
+      if (pick < 0.4) continue;
+      const runbookId = pick < 0.7 ? onboarding.id : offboarding.id;
+      const taskKey = r.next() < 0.8 ? `task_${i}` : null;
+      await db.execute(sql`update ${tickets} set runbook_id = ${runbookId}, task_key = ${taskKey} where id = ${inserted[i].id}`);
+    }
     // Postgres keeps microseconds; a JS Date doesn't. Both sides must cut them the same way.
     await db.execute(sql`update ${tickets} set ${sql.identifier("updated_at")} = updated_at + interval '0.000789 seconds' where number % 3 = 0`);
 
@@ -397,6 +418,30 @@ describe("conditions: SQL and JS agree", { timeout: 300_000 }, () => {
     expect(pick(mine)).toEqual(new Set([T.network, T.hr, T.old]));
     expect(pick(notMine)).toEqual(new Set([null, T.desk, T.it, T.infra]));
     expect(pick(empty)).toEqual(new Set([null]));
+  });
+
+  it("reads the runbook fields: kind and state from the runbook, task or not, created via, confidential, due", async () => {
+    const [onboardingTickets, activeTasks, offboardingRequested, confidential, overdue] = await sqlMatches(
+      [
+        { all: [{ field: "runbook_kind", op: "eq", value: "onboarding" }] },
+        { all: [{ field: "runbook_state", op: "eq", value: "active" }, { field: "is_runbook_task", op: "eq", value: true }] },
+        { all: [{ field: "runbook_kind", op: "eq", value: "offboarding" }, { field: "runbook_state", op: "eq", value: "requested" }] },
+        { all: [{ field: "confidential", op: "eq", value: true }] },
+        { all: [{ field: "due_at", op: "lt", value: { $daysAgo: 0 } }] },
+      ],
+      fullCatalog,
+      null,
+    );
+    const values = (ids: Set<string>, field: string) => new Set([...ids].map((id) => facts.get(id)!.values[field]));
+    expect(onboardingTickets.size).toBeGreaterThan(1);
+    expect(values(onboardingTickets, "runbook_kind")).toEqual(new Set(["onboarding"]));
+    expect(values(activeTasks, "is_runbook_task")).toEqual(new Set([true]));
+    expect(values(offboardingRequested, "runbook_state")).toEqual(new Set(["requested"]));
+    expect(values(confidential, "confidential")).toEqual(new Set([true]));
+    expect(overdue.size).toBeGreaterThan(0);
+    // A ticket outside any runbook has no kind and is no task.
+    const plain = [...facts].find(([, f]) => f.values.runbook_kind === null)!;
+    expect(plain[1].values.is_runbook_task).toBe(false);
   });
 
   it("binds values and custom keys as parameters, never as SQL text", () => {

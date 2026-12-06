@@ -24,6 +24,13 @@ export const BUILDER_METRIC_IDS = [
   "sla_resolution_compliance",
   "sla_breaches",
   "ai_cost",
+  "runbooks_started",
+  "runbooks_completed",
+  "runbook_ready_median",
+  "runbook_day1_ready_rate",
+  "runbook_access_removed_median",
+  "runbooks_open",
+  "runbook_tasks_overdue",
 ] as const;
 export type BuilderMetricId = (typeof BUILDER_METRIC_IDS)[number];
 
@@ -39,7 +46,16 @@ export type BuilderMetric = {
   snapshot: boolean;
   /** Higher is better (for wording only; reports never colour good or bad). */
   higherIsBetter: boolean | null;
+  /** What one unit of the sample size is: tickets unless set ("Based on 12 runbooks"). */
+  noun?: SampleNoun;
 };
+
+export type SampleNoun = "ticket" | "runbook" | "task";
+
+/** "1 ticket", "12 runbooks". */
+export function countOf(n: number, noun: SampleNoun = "ticket"): string {
+  return `${n.toLocaleString("en")} ${n === 1 ? noun : `${noun}s`}`;
+}
 
 export const BUILDER_METRICS: Record<BuilderMetricId, BuilderMetric> = {
   tickets_created: { id: "tickets_created", label: "Tickets created", help: "How many tickets arrived in the date range.", unit: "count", definition: "tickets_created", snapshot: false, higherIsBetter: null },
@@ -70,6 +86,56 @@ export const BUILDER_METRICS: Record<BuilderMetricId, BuilderMetric> = {
   },
   sla_breaches: { id: "sla_breaches", label: "SLA breaches", help: "How many times a ticket missed its first-reply or resolution target in the date range.", unit: "count", definition: "sla_breaches", snapshot: false, higherIsBetter: false },
   ai_cost: { id: "ai_cost", label: "AI cost", help: "What the AI cost in the date range, from the token prices set in Settings › AI. Models without a price aren't included.", unit: "usd", definition: "ai_cost", snapshot: false, higherIsBetter: null },
+  runbooks_started: { id: "runbooks_started", label: "Runbooks started", help: "How many onboarding and offboarding runbooks were started in the date range.", unit: "count", definition: "runbooks_started", snapshot: false, higherIsBetter: null, noun: "runbook" },
+  runbooks_completed: { id: "runbooks_completed", label: "Runbooks completed", help: "How many runbooks finished in the date range, with every task done or closed. Cancelled runbooks aren't counted.", unit: "count", definition: "runbooks_completed", snapshot: false, higherIsBetter: true, noun: "runbook" },
+  runbook_ready_median: {
+    id: "runbook_ready_median",
+    label: "Time to ready (median)",
+    help: "For onboardings started in the date range, the time from starting the runbook to the last task that has to be done before Day 1. Half were ready faster than this. Onboardings that aren't ready yet aren't counted.",
+    unit: "duration",
+    definition: "runbook_time_to_ready",
+    snapshot: false,
+    higherIsBetter: false,
+    noun: "runbook",
+  },
+  runbook_day1_ready_rate: {
+    id: "runbook_day1_ready_rate",
+    label: "Day-1 readiness",
+    help: "Of the new starters whose first day fell in the date range, the share whose Day-1 tasks (laptop, account, access) were all done before that morning.",
+    unit: "percent",
+    definition: "runbook_day1_readiness",
+    snapshot: false,
+    higherIsBetter: true,
+    noun: "runbook",
+  },
+  runbook_access_removed_median: {
+    id: "runbook_access_removed_median",
+    label: "Access removed after the last day (median)",
+    help: "For leavers whose cut-off fell in the date range, how long after the cut-off sign-in was blocked. Zero means it was done on time. Leavers whose access isn't removed yet aren't counted.",
+    unit: "duration",
+    definition: "runbook_access_removal",
+    snapshot: false,
+    higherIsBetter: false,
+    noun: "runbook",
+  },
+  runbooks_open: { id: "runbooks_open", label: "Open runbooks (now)", help: "Runbooks requested or in progress right now. Split by Runbook state to see which. The date range doesn't apply.", unit: "count", definition: "runbooks_open", snapshot: true, higherIsBetter: null, noun: "runbook" },
+  runbook_tasks_overdue: { id: "runbook_tasks_overdue", label: "Overdue runbook tasks (now)", help: "Runbook tasks past their due time and not done, right now. Split by Department to see where they're stuck. The date range doesn't apply.", unit: "count", definition: "runbook_tasks_overdue", snapshot: true, higherIsBetter: false, noun: "task" },
 };
+
+/** Metrics counted from runbooks (or their tasks) rather than tickets: lib/services/reports-runbooks.ts. */
+export const RUNBOOK_METRIC_IDS = [
+  "runbooks_started",
+  "runbooks_completed",
+  "runbook_ready_median",
+  "runbook_day1_ready_rate",
+  "runbook_access_removed_median",
+  "runbooks_open",
+  "runbook_tasks_overdue",
+] as const satisfies readonly BuilderMetricId[];
+export type RunbookMetricId = (typeof RUNBOOK_METRIC_IDS)[number];
+
+export function isRunbookMetric(id: BuilderMetricId): id is RunbookMetricId {
+  return (RUNBOOK_METRIC_IDS as readonly string[]).includes(id);
+}
 
 export const BUILDER_METRIC_LIST: BuilderMetric[] = BUILDER_METRIC_IDS.map((id) => BUILDER_METRICS[id]);

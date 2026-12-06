@@ -6,7 +6,7 @@
 // shape the service can't run.
 
 import { z } from "zod";
-import { CHANNELS, TICKET_PRIORITIES, TICKET_STATUSES } from "@/lib/db/schema/enums";
+import { CHANNELS, RUNBOOK_KINDS, RUNBOOK_STATES, TICKET_ORIGINS, TICKET_PRIORITIES, TICKET_STATUSES } from "@/lib/db/schema/enums";
 import { BUILDER_METRICS, BUILDER_METRIC_IDS } from "@/lib/reports/catalog";
 import { addDays, dayIn, startOfDay } from "@/lib/reports/time";
 
@@ -25,6 +25,14 @@ export const FieldFiltersInput = z.object({
   tag: z.string().max(50).optional(),
   /** Any custom field by key. A list means "any of". */
   custom: z.record(z.string(), CustomFilterValue).optional(),
+  /** Runbook task tickets are left out by default: true counts only tasks, "any" counts both. */
+  isRunbookTask: z.union([z.boolean(), z.literal("any")]).optional(),
+  runbookKind: z.array(z.enum(RUNBOOK_KINDS)).optional(),
+  runbookState: z.array(z.enum(RUNBOOK_STATES)).optional(),
+  createdVia: z.array(z.enum(TICKET_ORIGINS)).optional(),
+  confidential: z.boolean().optional(),
+  /** A task's due time: past due and still open, set, or not set. */
+  due: z.enum(["overdue", "set", "none"]).optional(),
 });
 
 export const RANGE_PRESETS = [

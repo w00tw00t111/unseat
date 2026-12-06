@@ -14,6 +14,7 @@ const SECTIONS = [
   { href: "/settings/fields", label: "Fields" },
   { href: "/settings/workflows", label: "Workflows" },
   { href: "/settings/sla", label: "SLAs" },
+  { href: "/settings/runbooks", label: "Runbooks" },
   { href: "/settings/ai", label: "AI" },
   { href: "/settings/status", label: "Status" },
 ];

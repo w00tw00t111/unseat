@@ -13,6 +13,7 @@ import { enqueueAiStep } from "@/lib/ai/step-job";
 import type { Actor } from "@/lib/auth/actor";
 import { AppError } from "@/lib/errors";
 import { allowAutomaticReply, getSupportSender, type DbOrTx } from "@/lib/services/messages";
+import { isRunbookTask } from "@/lib/services/runbooks";
 import * as tickets from "@/lib/services/tickets";
 import type { WorkflowAction } from "./rule";
 import { renderTemplate, type TemplateContext } from "./template";
@@ -71,6 +72,9 @@ export async function applyAction(action: WorkflowAction, ctx: ActionContext, in
       await tickets.addNote(ctx.actor, { number: ctx.number, bodyText: renderTemplate(action.body, ctx.template) }, ctx.db);
       return "note added";
     case "send_reply_template": {
+      // Runbook tasks never email their requester (tickets.reply refuses);
+      // skipping here keeps the rest of the rule running, as with loop protection.
+      if (await isRunbookTask(ctx.db, ctx.ticketId)) return "reply skipped: runbook tasks never email anyone";
       // Loop protection: an automatic email to a mail robot can start two
       // systems answering each other forever. Skipping is logged on the run.
       const guard = await allowAutomaticReply(ctx.db, await getSupportSender(ctx.db), ctx.template.requester.email);

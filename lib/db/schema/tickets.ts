@@ -15,6 +15,7 @@ import {
   serial,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { id, timestamps } from "./columns";
@@ -29,6 +30,8 @@ import {
   MESSAGE_VISIBILITIES,
   RESOLVED_BY,
   TICKET_EVENT_TYPES,
+  TICKET_LINK_TYPES,
+  TICKET_ORIGINS,
   TICKET_PRIORITIES,
   TICKET_STATUSES,
 } from "./enums";
@@ -75,6 +78,21 @@ export const tickets = pgTable(
 
     // Values for custom ticket fields, keyed by field_definitions.key.
     custom: jsonb("custom").$type<Record<string, unknown>>().notNull().default({}),
+
+    // How the ticket came to exist (email, agent, runbook, intake form...).
+    createdVia: text("created_via", { enum: TICKET_ORIGINS }).notNull().default("email"),
+    // Confidential tickets (an urgent offboarding, say) are seen only by
+    // admins, the assignee and people added to the ticket. lib/auth/ticket-access.ts
+    confidential: boolean("confidential").notNull().default(false),
+
+    // HR Runbooks. The runbook ticket and each of its task tickets carry
+    // runbook_id (runbooks.ticket_id is the runbook ticket). A task has its
+    // own due time instead of an SLA, and stays blocked until the tasks it
+    // depends on are done.
+    runbookId: uuid("runbook_id"),
+    taskKey: text("task_key"),
+    dueAt: timestamp("due_at", { withTimezone: true }),
+    blocked: boolean("blocked").notNull().default(false),
     ...timestamps(),
   },
   (t) => [
@@ -93,6 +111,8 @@ export const tickets = pgTable(
     // GIN indexes make filtering on any custom field or tag fast (Rule 7).
     index("tickets_custom_gin_idx").using("gin", t.custom),
     index("tickets_tags_gin_idx").using("gin", t.tags),
+    index("tickets_runbook_idx").on(t.runbookId),
+    index("tickets_due_at_idx").on(t.dueAt).where(sql`${t.dueAt} is not null`),
   ],
 );
 
@@ -198,4 +218,32 @@ export const ticketCollaborators = pgTable(
     ...timestamps(),
   },
   (t) => [primaryKey({ columns: [t.ticketId, t.userId] }), index("ticket_collaborators_user_idx").on(t.userId)],
+);
+
+// Typed relationships between two tickets. Never hard-deleted: unlinking sets
+// removed_at and writes a link_removed event. parent_of links a runbook to
+// its tasks; merge, split and clone (v1.3) add their own types.
+export const ticketLinks = pgTable(
+  "ticket_links",
+  {
+    id: id(),
+    sourceId: uuid("source_id")
+      .notNull()
+      .references(() => tickets.id, { onDelete: "cascade" }),
+    targetId: uuid("target_id")
+      .notNull()
+      .references(() => tickets.id, { onDelete: "cascade" }),
+    type: text("type", { enum: TICKET_LINK_TYPES }).notNull(),
+    createdByType: text("created_by_type", { enum: EVENT_ACTOR_TYPES }).notNull(),
+    createdBy: text("created_by"),
+    removedAt: timestamp("removed_at", { withTimezone: true }),
+    removedBy: text("removed_by"),
+    meta: jsonb("meta").$type<Record<string, unknown>>().notNull().default({}),
+    ...timestamps(),
+  },
+  (t) => [
+    check("ticket_links_not_self", sql`${t.sourceId} <> ${t.targetId}`),
+    uniqueIndex("ticket_links_active_uidx").on(t.sourceId, t.targetId, t.type).where(sql`${t.removedAt} is null`),
+    index("ticket_links_target_idx").on(t.targetId, t.type),
+  ],
 );

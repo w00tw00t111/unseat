@@ -23,6 +23,10 @@ const METRIC_GROUPS: { label: string; ids: BuilderMetricId[] }[] = [
   { label: "Speed", ids: ["first_response_median", "first_response_p90", "resolution_median", "resolution_p90"] },
   { label: "AI", ids: ["ai_resolved", "ai_resolved_rate", "ai_cost"] },
   { label: "Quality and SLAs", ids: ["reopen_rate", "sla_first_response_compliance", "sla_resolution_compliance", "sla_breaches"] },
+  {
+    label: "HR Runbooks",
+    ids: ["runbooks_started", "runbooks_completed", "runbook_ready_median", "runbook_day1_ready_rate", "runbook_access_removed_median", "runbooks_open", "runbook_tasks_overdue"],
+  },
 ];
 
 const CHARTS: { value: ChartType; label: string }[] = [
@@ -48,6 +52,8 @@ export type BuilderOptions = {
   /** Departments the person can see, labelled "IT › Network". */
   teams: { id: string; label: string }[];
   groupOptions: { value: string; label: string }[];
+  /** "Created via" choices, labelled as the inbox labels them. */
+  origins: { value: string; label: string }[];
 };
 
 export function BuilderForm({
@@ -206,7 +212,7 @@ export function BuilderForm({
           <FilterEditor
             value={(def.filters ?? {}) as FieldFilters}
             onChange={(filters) => update({ filters: filters as ReportDefinitionInput["filters"] })}
-            defs={filterDefs(options.fields, options.assignees, options.categories, options.teams)}
+            defs={filterDefs(options.fields, options.assignees, options.categories, options.teams, options.origins)}
           />
           {issues.filters && <p className="text-[0.75rem] text-destructive">{issues.filters}</p>}
         </fieldset>

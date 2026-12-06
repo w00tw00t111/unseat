@@ -12,8 +12,9 @@ import { toCsv } from "@/lib/reports/csv";
 import { hours } from "@/lib/reports/format";
 import { parseReportParams } from "@/lib/reports/params";
 import * as reports from "@/lib/services/reports";
+import * as runbookReports from "@/lib/services/reports-runbooks";
 
-const REPORTS = ["overview", "volume", "backlog", "workload", "ai-cost", "breakdown"] as const;
+const REPORTS = ["overview", "volume", "backlog", "workload", "ai-cost", "breakdown", "runbooks"] as const;
 type ReportName = (typeof REPORTS)[number];
 
 type Table = { header: string[]; rows: (string | number | null)[][] };
@@ -56,6 +57,23 @@ async function build(name: ReportName, actor: NonNullable<Awaited<ReturnType<typ
       return {
         header: ["provider", "model", "runs", "input_tokens", "output_tokens", "cost_usd"],
         rows: c.models.map((m) => [m.provider, m.model, m.runs, m.inputTokens, m.outputTokens, m.costUsd === null ? null : Number(m.costUsd.toFixed(6))]),
+      };
+    }
+    case "runbooks": {
+      // The Runbooks section: the headline numbers, then overdue tasks per department.
+      const [o, overdue] = await Promise.all([runbookReports.runbookOverview(actor, f), runbookReports.overdueTasksByDepartment(actor, f)]);
+      return {
+        header: ["metric", "value", "numerator", "denominator"],
+        rows: [
+          ["runbooks_started", o.started, null, null],
+          ["runbooks_completed", o.completed, null, null],
+          ["time_to_ready_median_hours", hours(o.timeToReady.median), null, o.timeToReady.n],
+          ["day1_readiness_rate", o.day1Readiness.rate, o.day1Readiness.numerator, o.day1Readiness.denominator],
+          ["access_removed_median_hours", hours(o.accessRemoval.median), null, o.accessRemoval.n],
+          ["open_requested_now", o.open.requested, null, null],
+          ["open_active_now", o.open.active, null, null],
+          ...overdue.map((r): (string | number | null)[] => [`overdue_tasks_now: ${r.label}`, r.count, null, null]),
+        ],
       };
     }
     case "breakdown": {

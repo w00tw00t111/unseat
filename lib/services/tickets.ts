@@ -53,6 +53,7 @@ import { PageInput, parseInput, type Page } from "./shared";
 import { ConditionsSchema } from "@/lib/workflows/conditions";
 import { decodeCursor, encodeCursor, escapeLike, TICKET_SORT_FIELDS, type TicketSort } from "./tickets-query";
 import { ticketFilterForView } from "./views";
+import { assertStatusChangeAllowed, isTaskTicket, onTaskStatusChanged } from "./runbooks";
 
 type Status = (typeof TICKET_STATUSES)[number];
 type Priority = (typeof TICKET_PRIORITIES)[number];
@@ -272,6 +273,7 @@ const ticketColumns = {
   assigneeName: assignees.name,
   teamId: tickets.teamId,
   teamName: ticketTeams.name,
+  runbookId: tickets.runbookId,
 };
 
 type TicketRow = {
@@ -309,9 +311,22 @@ function toDto(row: TicketRow, now: Date = new Date()): TicketDto {
     resolvedAt: iso(row.resolvedAt),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
-    sla: slaState(row, now),
+    // Runbook tickets and tasks have no SLA: never show a countdown, even
+    // on a row that picked one up before syncSla started clearing them.
+    sla: slaState(row.runbookId ? { ...row, ...NO_SLA } : row, now),
   };
 }
+
+/** The SLA columns of a ticket with no SLA (runbooks). */
+const NO_SLA = {
+  firstResponseDueAt: null,
+  firstResponseWarnAt: null,
+  firstResponseBreached: false,
+  resolutionDueAt: null,
+  resolutionWarnAt: null,
+  resolutionBreached: false,
+  slaPausedAt: null,
+} as const;
 
 /** Load a ticket by number, without any access check. Only for re-reading a ticket the caller already got through loadTicket. */
 async function loadTicketRow(db: DbOrTx, number: number): Promise<TicketRow | undefined> {
@@ -496,6 +511,10 @@ export async function list(actor: Actor, input: z.input<typeof ListTicketsInput>
     where.push(view.where);
     archivedFields = view.archivedFields;
     viewSort = view.sort;
+  } else {
+    // No view or conditions: runbook task tickets stay out, as in every view
+    // that doesn't ask about them (taskTicketsDefault in ./tickets-query).
+    where.push(sql`not (${tickets.runbookId} is not null and ${tickets.taskKey} is not null)`);
   }
 
   const by = filters.sort?.by ?? viewSort.by ?? "created_at";
@@ -869,8 +888,12 @@ export async function update(
       if (events.length) patch.custom = nextCustom;
     }
 
+    // Runbook tickets and their tasks: read once, used for the status rules below.
+    const [runbookRole] = await tx.select({ runbookId: tickets.runbookId, taskKey: tickets.taskKey }).from(tickets).where(eq(tickets.id, ticketId));
     if (data.status !== undefined && data.status !== current.status) {
       const done = (s: string) => s === "resolved" || s === "closed";
+      // A running runbook resolves itself; an approval task closes through its decision.
+      if (runbookRole.runbookId) await assertStatusChangeAllowed(tx, { id: ticketId, ...runbookRole }, data.status);
       if (data.status === "resolved") {
         const missing = missingRequiredToResolve(defs, nextCustom);
         if (missing.length) {
@@ -951,6 +974,11 @@ export async function update(
     // Priority, status and any field a policy looks at can move the SLA:
     // pause on pending, re-match the policy, met on resolve, restart on reopen.
     await syncSla(tx, actor, ticketId);
+    // A runbook task closing (or reopening): unblock what waited on it, and
+    // resolve the runbook once every task is done. Same transaction.
+    if (patch.status && isTaskTicket(runbookRole)) {
+      await onTaskStatusChanged(tx, actor, { id: ticketId, ...runbookRole }, current.status, patch.status);
+    }
 
     // People's edits (UI, API, MCP) run "ticket.updated" workflows. Changes
     // made by workflows, the AI or the system don't, so nothing cascades twice.
@@ -1096,6 +1124,10 @@ export async function reply(actor: Actor, input: z.input<typeof ReplyInput>, db:
   return db.transaction(async (tx) => {
     const current = await loadTicket(tx, actor, data.number);
     assertCan(actor, "ticket.reply", { requesterId: current.requesterId });
+    // Runbook tasks never email anyone, whoever asks (a person, a workflow
+    // or the AI): their conversation is internal notes only.
+    const [role] = await tx.select({ runbookId: tickets.runbookId, taskKey: tickets.taskKey }).from(tickets).where(eq(tickets.id, current.id));
+    if (role && isTaskTicket(role)) throw new ValidationFailed({ bodyText: "Runbook tasks take internal notes only: nothing on a task is emailed." });
     const support = await getSupportSender(tx);
     const [message] = await tx
       .insert(messages)

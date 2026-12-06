@@ -10,6 +10,11 @@
 // - a requester (who never signs in at launch): their own tickets;
 // - anything else (wallboard links, and API keys until v1.5 decides): none.
 //
+// A confidential ticket (an HR runbook and its tasks, say) is narrower still:
+// besides admins and the system actors, only its assignee and collaborators
+// see it. Department membership no longer counts, and neither does being its
+// requester.
+//
 // It comes in two forms that a test keeps in agreement
 // (ticket-access.db.test.ts):
 // - ticketAccessWhere(actor): a SQL condition on `tickets`, for lists, counts and search;
@@ -39,6 +44,12 @@ export type TicketAccess =
 /** The facts about a ticket the rule needs. */
 export type TicketAccessFacts = {
   teamId: string | null;
+  /**
+   * Confidential: admins, the assignee and collaborators only. Left out, the
+   * ticket is treated as confidential (fail closed), so a caller that forgets
+   * it can only hide a ticket, never leak one. Always pass it.
+   */
+  confidential?: boolean;
   assigneeId: string | null;
   requesterId?: string | null;
   collaboratorIds: readonly string[];
@@ -99,9 +110,11 @@ export function teamSubtreeSql(teamIds: readonly string[]): SQL {
  */
 export function ticketAccessWhere(actor: Actor): SQL {
   if (seesAllTickets(actor)) return sql`true`;
-  if (actor.type === "user" && actor.role === "requester" && actor.id) return sql`${tickets.requesterId} = ${actor.id}::uuid`;
+  if (actor.type === "user" && actor.role === "requester" && actor.id) {
+    return sql`(${tickets.requesterId} = ${actor.id}::uuid and not ${tickets.confidential})`;
+  }
   if (!isAgent(actor)) return sql`false`;
-  return sql`(${tickets.teamId} in ${teamSubtreeOfUserSql(actor.id)}
+  return sql`((not ${tickets.confidential} and ${tickets.teamId} in ${teamSubtreeOfUserSql(actor.id)})
     or ${tickets.assigneeId} = ${actor.id}::uuid
     or exists (select 1 from ${ticketCollaborators} where ${ticketCollaborators.ticketId} = ${tickets.id} and ${ticketCollaborators.userId} = ${actor.id}::uuid))`;
 }
@@ -123,10 +136,10 @@ export function canSeeTicket(access: TicketAccess, ticket: TicketAccessFacts): b
     case "none":
       return false;
     case "requester":
-      return ticket.requesterId === access.userId;
+      return ticket.confidential === false && ticket.requesterId === access.userId;
     case "teams":
       return (
-        (ticket.teamId !== null && access.teamIds.has(ticket.teamId)) ||
+        (ticket.confidential === false && ticket.teamId !== null && access.teamIds.has(ticket.teamId)) ||
         ticket.assigneeId === access.userId ||
         ticket.collaboratorIds.includes(access.userId)
       );
@@ -146,13 +159,19 @@ export async function loadCollaboratorIds(ticketId: string, db: DbOrTx = getDb()
  */
 export async function assertTicketVisible(
   actor: Actor,
-  ticket: { id: string; teamId: string | null; assigneeId: string | null; requesterId?: string | null },
+  ticket: { id: string; teamId: string | null; assigneeId: string | null; confidential?: boolean; requesterId?: string | null },
   db: DbOrTx = getDb(),
   notFoundMessage = "Ticket not found",
 ): Promise<void> {
   if (seesAllTickets(actor)) return;
   const access = await loadTicketAccess(actor, db);
-  const quick = { ...ticket, collaboratorIds: [] as string[] };
+  // A caller that didn't load the flag gets it read here, rather than guessed.
+  let confidential = ticket.confidential;
+  if (confidential === undefined) {
+    const [row] = await db.select({ confidential: tickets.confidential }).from(tickets).where(eq(tickets.id, ticket.id)).limit(1);
+    confidential = row?.confidential ?? true;
+  }
+  const quick = { ...ticket, confidential, collaboratorIds: [] as string[] };
   if (canSeeTicket(access, quick)) return;
   if (access.kind === "teams") {
     const [shared] = await db

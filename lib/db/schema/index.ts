@@ -4,6 +4,7 @@
 export * from "./auth";
 export * from "./tickets";
 export * from "./teams";
+export * from "./runbooks";
 export * from "./admin";
 export * from "./content";
 export * from "./automation";

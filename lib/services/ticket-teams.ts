@@ -42,7 +42,7 @@ export async function startingTeamId(db: DbOrTx, userId: string | null): Promise
 export async function userCanSeeTicket(
   db: DbOrTx,
   user: { id: string; role: Role },
-  ticket: { id: string; teamId: string | null; assigneeId: string | null; requesterId?: string | null },
+  ticket: { id: string; teamId: string | null; assigneeId: string | null; requesterId?: string | null; confidential?: boolean },
 ): Promise<boolean> {
   return assertTicketVisible(userActor(user), ticket, db).then(
     () => true,

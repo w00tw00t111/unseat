@@ -6,6 +6,7 @@
 import { ColumnChart } from "@/components/reports/charts/column-chart";
 import { LineChart, SeriesTable } from "@/components/reports/charts/line-chart";
 import { RankedBars } from "@/components/reports/charts/ranked-bars";
+import { countOf } from "@/lib/reports/catalog";
 import { formatCount, formatValue } from "@/lib/reports/format";
 import { OTHER_GROUP } from "@/lib/reports/groups";
 import type { RunReportResult } from "@/lib/services/reports";
@@ -36,7 +37,7 @@ export function ReportView({ result, size = "regular" }: { result: RunReportResu
           {empty
             ? "Nothing to measure in this range yet."
             : isRateOrTime(result)
-              ? `Based on ${formatCount(result.total.n)} ${result.total.n === 1 ? "ticket" : "tickets"}`
+              ? `Based on ${countOf(result.total.n, result.metric.noun)}`
               : result.metric.snapshot
                 ? "Right now (the date range doesn't apply)"
                 : null}
@@ -46,11 +47,11 @@ export function ReportView({ result, size = "regular" }: { result: RunReportResu
   }
 
   if (result.kind === "grouped") {
-    if (result.groups.length === 0) return <Empty />;
+    if (result.groups.length === 0) return <Empty result={result} />;
     if (chart === "table") return <GroupTable result={result} />;
     return (
       <>
-        <RankedBars groups={result.groups} unit={unit} label={label} />
+        <RankedBars groups={result.groups} unit={unit} label={label} noun={result.metric.noun} />
         {result.groupNote && <p className="mt-2 text-[0.75rem] text-muted-foreground">{result.groupNote}</p>}
       </>
     );
@@ -59,14 +60,14 @@ export function ReportView({ result, size = "regular" }: { result: RunReportResu
   // Over time.
   const data = { series: result.series, points: result.points, unit, interval: result.interval! };
   const nothing = result.points.every((p) => p.cells.every((c) => c.value === null || c.value === 0));
-  if (nothing) return <Empty />;
+  if (nothing) return <Empty result={result} />;
   if (chart === "table") return <SeriesTable data={data} open />;
   if (chart === "column") return <ColumnChart data={data} label={label} />;
   return <LineChart data={data} label={label} />;
 }
 
-function Empty() {
-  return <p className="py-8 text-center text-[0.85rem] text-muted-foreground">No tickets match this report in the date range.</p>;
+function Empty({ result }: { result: RunReportResult }) {
+  return <p className="py-8 text-center text-[0.85rem] text-muted-foreground">No {result.metric.noun}s match this report in the date range.</p>;
 }
 
 function GroupTable({ result }: { result: RunReportResult }) {
@@ -78,7 +79,7 @@ function GroupTable({ result }: { result: RunReportResult }) {
           <tr className="border-b">
             <th scope="col" className="py-1.5 pr-3 font-medium">{result.groupLabel}</th>
             <th scope="col" className="py-1.5 pl-3 text-right font-medium">{result.metric.label}</th>
-            {showN && <th scope="col" className="py-1.5 pl-3 text-right font-medium">Tickets</th>}
+            {showN && <th scope="col" className="py-1.5 pl-3 text-right font-medium">{result.metric.noun === "ticket" ? "Tickets" : result.metric.noun === "task" ? "Tasks" : "Runbooks"}</th>}
           </tr>
         </thead>
         <tbody className="divide-y">
@@ -94,7 +95,7 @@ function GroupTable({ result }: { result: RunReportResult }) {
         </tbody>
         <tfoot>
           <tr className="border-t font-medium">
-            <th scope="row" className="py-1.5 pr-3 text-left">All tickets</th>
+            <th scope="row" className="py-1.5 pr-3 text-left">All {result.metric.noun}s</th>
             <td className="py-1.5 pl-3 text-right tabular-nums">{formatValue(result.metric.unit, result.total.value)}</td>
             {showN && <td className="py-1.5 pl-3 text-right tabular-nums">{formatCount(result.total.n)}</td>}
           </tr>

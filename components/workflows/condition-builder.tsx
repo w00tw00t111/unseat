@@ -35,6 +35,10 @@ type Props = {
   idPrefix?: string;
   /** Saved views: offer "Me", "My departments" and "days ago" values, and hide "changed to" (a list has no changes). */
   allowTokens?: boolean;
+  /** Hide "changed to" without offering tokens (runbook template steps: there's no change to look at). */
+  noChanges?: boolean;
+  /** What the conditions pick out, for the empty-state wording ("every ticket matches"). */
+  noun?: string;
 };
 
 const isGroup = (node: ConditionNode): node is ConditionGroup => "all" in node || "any" in node;
@@ -64,12 +68,23 @@ function opLabel(field: FieldInfo, op: Op): string {
   return OP_LABELS[op];
 }
 
-export function ConditionBuilder({ value, onChange, fields, agents = [], issues = {}, idPrefix = "cond", allowTokens = false }: Props) {
+export function ConditionBuilder({
+  value,
+  onChange,
+  fields,
+  agents = [],
+  issues = {},
+  idPrefix = "cond",
+  allowTokens = false,
+  noChanges = false,
+  noun = "ticket",
+}: Props) {
   const byField = new Map(fields.map((f) => [f.field, f]));
+  const noChangedTo = allowTokens || noChanges;
 
   function newCondition(): Condition {
     const field = fields.find((f) => f.field === "subject") ?? fields[0];
-    const op = opsFor(field, allowTokens)[0];
+    const op = opsFor(field, noChangedTo)[0];
     return { field: field.field, op, value: defaultValue(field, op, agents) as Condition["value"] };
   }
 
@@ -86,7 +101,7 @@ export function ConditionBuilder({ value, onChange, fields, agents = [], issues 
         className={cn("grid gap-2", depth > 1 && "rounded-lg border border-dashed bg-background/60 p-2.5 sm:p-3")}
       >
         <div className="flex flex-wrap items-center gap-2 text-[0.82rem] text-muted-foreground">
-          <span id={`${groupId}-label`}>{depth === 1 ? "Match" : "Any ticket where"}</span>
+          <span id={`${groupId}-label`}>{depth === 1 ? "Match" : `Any ${noun} where`}</span>
           <Select
             aria-label={depth === 1 ? "How conditions combine" : "How this group combines"}
             className="w-auto text-foreground"
@@ -105,7 +120,7 @@ export function ConditionBuilder({ value, onChange, fields, agents = [], issues 
 
         {items.length === 0 && (
           <p className="rounded-lg bg-secondary/60 px-3 py-2 text-[0.82rem] text-muted-foreground">
-            {depth === 1 ? "No conditions yet, so every ticket matches." : "Empty group: it matches every ticket."}
+            {depth === 1 ? `No conditions yet, so every ${noun} matches.` : `Empty group: it matches every ${noun}.`}
           </p>
         )}
 
@@ -143,7 +158,7 @@ export function ConditionBuilder({ value, onChange, fields, agents = [], issues 
   function renderCondition(condition: Condition, path: string, index: number, update: (next: Condition) => void, remove: () => void) {
     // A rule may name a field that's since been archived: keep showing it.
     const field = byField.get(condition.field) ?? { field: condition.field, label: `${condition.field} (archived)`, type: "text" as const, custom: true };
-    const ops = opsFor(field, allowTokens);
+    const ops = opsFor(field, noChangedTo);
     const issue = issues[path];
     const id = `${idPrefix}-${path.replace(/\./g, "-")}`;
     const n = index + 1;
@@ -156,7 +171,7 @@ export function ConditionBuilder({ value, onChange, fields, agents = [], issues 
             value={condition.field}
             onChange={(e) => {
               const next = byField.get(e.target.value)!;
-              const op = opsFor(next, allowTokens).includes(condition.op) ? condition.op : opsFor(next, allowTokens)[0];
+              const op = opsFor(next, noChangedTo).includes(condition.op) ? condition.op : opsFor(next, noChangedTo)[0];
               update({ field: next.field, op, value: defaultValue(next, op, agents) as Condition["value"] });
             }}
             className="col-span-1"

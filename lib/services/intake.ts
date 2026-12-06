@@ -38,6 +38,7 @@ import { stripQuotedText } from "@/lib/email/quotes";
 import { htmlToText, referencedContentIds, sanitizeEmailHtml } from "@/lib/email/sanitize";
 import { decideThread } from "@/lib/email/threading";
 import { writeTicketEvent } from "@/lib/events/write-ticket-event";
+import { RUNBOOK_EVENT_JOB, TASK_LINK_JOB } from "@/lib/runbooks/jobs";
 import { runWorkflowJob, runWorkflows, WORKFLOW_RUN_JOB } from "@/lib/workflows/engine";
 import { deliverOutboundMessage, EMAIL_SEND_JOB, getSupportSender, isOwnAddress, type Tx } from "./messages";
 import { deliverNotification, NOTIFICATION_SEND_JOB, queueAgentNotification } from "./notifications";
@@ -385,7 +386,38 @@ export async function receiveEmail(actor: Actor, input: InboundEmail): Promise<I
       };
       let agentReply: "verified" | "unverified" | null = null;
 
-      if (agentCheck?.verified) {
+      // A runbook task never emails anyone and its conversation is internal
+      // notes only: mail that lands on one (an agent answering a task
+      // notification, someone writing with its [#123]) is kept as a note,
+      // changes nothing and sends nothing.
+      const onTask = existing !== null && existing.runbookId !== null && existing.taskKey !== null;
+
+      if (onTask) {
+        const fromAgent = agentCheck?.verified === true;
+        await tx.insert(messages).values({
+          ...common,
+          direction: "in",
+          visibility: "internal",
+          authorType: agentCheck ? "agent" : "requester",
+          authorId: agentCheck ? knownSender.id : (await findOrCreateRequester(tx, email.from)).id,
+          bodyText: fromAgent ? stripQuotedText(bodyText) : bodyText,
+          emailMessageId: inboundId,
+        });
+        await writeTicketEvent(tx, actor, {
+          ticketId,
+          type: "message_added",
+          meta: {
+            via: "email",
+            messageId: messageDbId,
+            direction: "in",
+            visibility: "internal",
+            authorType: agentCheck ? "agent" : "requester",
+            runbookTask: true,
+            ...(agentCheck && !agentCheck.verified ? { unverifiedAgentEmail: true, reason: agentCheck.reason } : {}),
+            ...fileMeta,
+          },
+        });
+      } else if (agentCheck?.verified) {
         // A genuine agent reply: becomes a public reply sent from the support
         // address. Only the new text is kept for sending, not the quoted thread.
         agentReply = "verified";
@@ -502,8 +534,9 @@ export async function receiveEmail(actor: Actor, input: InboundEmail): Promise<I
         );
       }
 
-      // Workflows and AI run for what the requester wrote, not for agent mail.
-      if (!agentCheck) {
+      // Workflows and AI run for what the requester wrote, not for agent mail
+      // (nor for notes on a runbook task).
+      if (!agentCheck && !onTask) {
         const trigger = createdTicket ? "ticket.created" : "reply.received";
         const [job] = await tx
           .insert(jobs)
@@ -539,6 +572,8 @@ async function loadTicket(db: Db, ticketId: string) {
       requesterId: tickets.requesterId,
       assigneeId: tickets.assigneeId,
       teamId: tickets.teamId,
+      runbookId: tickets.runbookId,
+      taskKey: tickets.taskKey,
     })
     .from(tickets)
     .where(eq(tickets.id, ticketId));
@@ -592,8 +627,16 @@ export const INBOX_JOB_TYPES = [
   NOTIFICATION_SEND_JOB,
   TICKET_PROCESS_JOB,
   SLA_RECOMPUTE_JOB,
-  WORKFLOW_RUN_JOB,
+  // Written out, not read from the engine: this list is built while the
+  // module loads, and the engine imports this file back (engine -> tickets ->
+  // intake). Whichever loads first, reading its binding here would crash.
+  // `satisfies` keeps the compiler checking it's the same string.
+  "workflows.run" satisfies typeof WORKFLOW_RUN_JOB,
   AI_STEP_JOB,
+  // HR Runbooks: owner emails, task links and approvals after a change, and
+  // each stakeholder's link email (lib/runbooks/notify.ts).
+  RUNBOOK_EVENT_JOB,
+  TASK_LINK_JOB,
 ] as const;
 
 /** Give up after this many failed attempts; the job is marked "failed" for an admin to see. */
@@ -658,6 +701,15 @@ async function runHandler(type: string, payload: unknown): Promise<JobOutcome> {
       // An AI step a workflow asked for. "busy" while the ticket is held: retried without counting an attempt.
       const { runAiStepJob } = await import("@/lib/ai/step-job");
       return runAiStepJob(payload);
+    }
+    case RUNBOOK_EVENT_JOB: {
+      // Loaded on demand: the runbook services import this file for runTicketJobs.
+      const { runRunbookEventJob } = await import("@/lib/runbooks/notify");
+      return runRunbookEventJob(payload);
+    }
+    case TASK_LINK_JOB: {
+      const { runTaskLinkJob } = await import("@/lib/runbooks/notify");
+      return runTaskLinkJob(payload);
     }
     default:
       throw new Error(`Unknown job type: ${type}`);

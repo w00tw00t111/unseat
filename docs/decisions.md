@@ -210,3 +210,37 @@ Format: **ID — Decision.** Why.
 - **D185 — Notifications check access twice: when queued, and again just before sending**, because the ticket may have moved in between.
 - **D186 — Sub-departments are indented in pickers with an em space**, so plain dropdowns can show the tree.
 - **D187 — Browser tests sign agents in with a password unless they are testing the emailed link, and every test sign-in starts from a fresh rate-limit window.** All tests share one local address, so a helper clears the sign-in counters before each test sign-in instead of letting tests inherit each other's attempts. The real limits (10 password and 5 link sign-ins a minute) are unchanged. The sign-out test uses its own browser, so the shared admin session survives.
+
+## 2026-12-06 — v1.2: HR Runbooks (onboarding and offboarding)
+
+### Evidence report
+- **D188 — The evidence report is built only from `ticket_events`, never from current ticket fields**, so later edits can't rewrite it. Who completed a task is the last status change to resolved or closed; a task done through an emailed link shows the stakeholder's name, not "system".
+- **D189 — Reading the evidence report needs `reports.read` plus visibility of the runbook ticket.** A hidden or confidential runbook is "not found", so it can't leak. No new permission was added.
+- **D190 — Print to PDF uses the browser's print dialog, with no PDF library** (Rule 13). The print styles hide the app around the report and switch to black on white, so a dark-mode screen still prints cleanly.
+- **D191 — Every time on the evidence report shows its year, in the runbook's time zone, which the footer names**, so a printed copy still reads correctly later.
+
+### Runbook reports
+- **D192 — Runbook metrics count runbooks, and filters, splits and visibility apply through the runbook ticket.** Overdue tasks are the exception: they are counted and scoped by the task tickets themselves.
+- **D193 — "Access removed" is measured from the cut-off** (or from midnight at the start of the last day when there's no cut-off), counts as 0 when done early, and uses the `block_signin` task.
+- **D194 — Day-1 ready means every Day-1-blocking task was done before midnight at the start of the start date, in the runbook's time zone**, judged against the template version the runbook started with.
+- **D195 — "Is runbook task" has three values.** Reports leave tasks out unless the filter says "only tasks" or "tasks and other tickets" (`task=yes|no|any` in the link).
+- **D196 — The Due filter is overdue / has a due time / no due time, not an exact date.**
+- **D197 — A runbook split row appears only when the chosen metric can count something in it**, so open runbooks never show a "Complete: 0" row.
+- **D198 — Overdue tasks by department count under the task's department and each parent department**, like other department splits, so the inbox links (which include sub-departments) find the same tasks.
+- **D199 — The built-in split fields live in one list (`lib/reports/group-options.ts`)**, shared by /reports, the builder, saved-report summaries and the SQL. Shared report query helpers moved to `lib/services/report-query.ts` to avoid a circular import.
+- **D200 — The runbook filters are also on the /reports filter bar (under "More filters") and on wallboards** (Rule 7). Task tickets stay off a wallboard unless "Is runbook task" asks for them, and the departments stored on the board still decide what it shows (D174).
+- **D201 — A wallboard has no viewer, so its totals include confidential tickets.** It shows counts only, never ticket details, so a confidential exit can't be identified from a TV.
+- **D202 — The `reporting` database views don't include runbooks yet.** Exposing the runbook tables and the new ticket columns to Power BI or Metabase belongs to the v1.4 Power BI work, and docs/reporting-views.md says so.
+
+### Runbook rules enforced by the ticket service
+- **D203 — An open approval task closes only through Approve or Reject, never Resolve or Close**, so every approval is on record. The server enforces it; the buttons and the E shortcut are hidden too.
+- **D204 — A requested runbook can't be resolved by hand; it is started or cancelled**, so its state always matches its ticket. A runbook with open tasks can't be resolved by hand either (it resolves itself when the last task is done).
+- **D205 — Email that lands on a task ticket is kept as an internal note.** No reply goes out, nothing reopens, and no workflows or AI run. Task tickets also refuse public replies, and a workflow "send reply" skips them and says so on the run.
+- **D206 — An urgent runbook (a confidential template, or one named "urgent") always triggers the background run at start**, through the same once-a-minute limit as other triggers.
+- **D207 — A confidential task with no assignee emails the people added to it.** Department leads who can't see a confidential task are skipped, so without this nobody would hear about it.
+- **D208 — With no view or filter, the ticket list hides task tickets**, the same rule views and their counts use.
+- **D209 — An urgent offboarding from the intake form starts confidential with nobody named on it**, so only admins see the request until someone is assigned.
+- **D210 — The sweep runs the runbook checks before it retries jobs**, so the emails they queue go out in the same run.
+- **D211 — A seeded shared "Runbooks" view (migration 0015) lists requested and running runbooks**, so intake requests waiting for review show up next to active ones.
+- **D212 — Runbook tickets are exempt from SLA policies, like their tasks, in every state.** A runbook's targets are its task due dates and its key date, and the readiness check covers it. Before this, a runbook got an SLA only when its status changed, so one started from an intake request would breach its first-response target while one an agent started never did.
+- **D213 — An SLA a runbook ticket picked up earlier is removed on its next sync**, recorded as `field_changed` on `sla_policy` (old policy id, the old due dates in `meta`, reason "runbook"), because there is no "SLA removed" event type. The SLA sweep and the inbox countdown skip runbook tickets too.

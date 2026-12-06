@@ -80,7 +80,7 @@ function zoneOffset(ms: number, timeZone: string): number {
  * the spring-forward gap) lands next to the gap, which is fine for opening
  * hours.
  */
-function zonedToUtc(year: number, month: number, day: number, minutes: number, timeZone: string): number {
+export function zonedToUtc(year: number, month: number, day: number, minutes: number, timeZone: string): number {
   const wall = Date.UTC(year, month - 1, day, 0, minutes);
   const first = wall - zoneOffset(wall, timeZone);
   return wall - zoneOffset(first, timeZone);

@@ -177,3 +177,53 @@ The full definitions:
 - **AI cost:** tokens per model, times the price per million tokens set in
   Settings > AI. Models without a price are listed but left out of the
   total.
+
+## 5. HR Runbook numbers
+
+Onboarding and offboarding runbooks have their own section on the Reports
+page, and every number below is also a metric in the report builder. They
+count runbooks, not tickets: each runbook has one runbook ticket, and that
+ticket's fields (department, priority, custom fields...) filter and split
+the numbers. Overdue tasks are the exception and count the task tickets.
+Runbooks follow the same visibility as tickets: an agent sees the runbooks
+of their departments, and a confidential runbook only if they are its
+assignee or a collaborator. Admins see all.
+
+- **Runbooks started:** runbooks started in the range. A runbook requested
+  through the HR intake form counts once someone starts it.
+- **Runbooks completed:** runbooks that finished in the range, with every
+  task resolved or closed. Cancelled runbooks don't count.
+- **Time to ready:** for onboardings started in the range, the time from
+  the start to the last Day-1 task being done. Day-1 tasks are the ones the
+  template marks as needed before the first day, in the template version
+  the runbook started with. Onboardings still waiting on a Day-1 task aren't
+  counted. Shown as the median.
+- **Day-1 readiness:** of the onboardings whose start date is in the range
+  and has arrived, the share whose Day-1 tasks were all done before midnight
+  at the start of that day, in the runbook's time zone.
+- **Access removed after the last day:** for offboardings whose cut-off is
+  in the range (or, with no cut-off time, midnight at the start of the last
+  day), the time from the cut-off to the "Block sign-in" task (key
+  `block_signin`) being done. Done before the cut-off counts as 0. Shown as
+  the median.
+- **Open runbooks:** runbooks requested or in progress right now. The date
+  range doesn't apply.
+- **Overdue runbook tasks:** task tickets past their due time and not
+  resolved or closed, right now. Split by department, a task counts under
+  its department and each department above it.
+
+Every report and the inbox can also filter and split by these ticket
+fields (filter names in the Reports page address in brackets):
+
+| Field | Values |
+| --- | --- |
+| Runbook kind (`runbookKind`) | `onboarding`, `offboarding`: the kind of runbook the ticket belongs to |
+| Runbook state (`runbookState`) | `requested`, `active`, `complete`, `cancelled` |
+| Is runbook task (`task`) | Task tickets are left out of every report unless this asks for them: `yes` (only tasks) or `any` (tasks and other tickets) |
+| Created via (`createdVia`) | `email`, `agent`, `api`, `split`, `clone`, `runbook`, `intake_form` |
+| Confidential (`confidential`) | `yes` or `no` |
+| Due (`due`) | A task's own due time: `overdue` (past due and still open), `set` or `none`. Split by Due, tasks group by the month they're due |
+
+The reporting views don't include the runbook tables or these columns yet,
+so these numbers are on the Reports page, in saved reports and in their CSV
+exports (the Runbooks section has its own "Export CSV").

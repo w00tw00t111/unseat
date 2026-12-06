@@ -19,7 +19,7 @@
 // into the SQL.
 
 import { sql, type AnyColumn, type SQL } from "drizzle-orm";
-import { tickets, users } from "@/lib/db/schema";
+import { runbooks, tickets, users } from "@/lib/db/schema";
 import {
   resolveTokens,
   teamChain,
@@ -132,6 +132,20 @@ function builtinSource(field: string, now: Date): Source | null {
       return { kind: "bool", expr: sql`${tickets.firstResponseBreached}` };
     case "resolution_breached":
       return { kind: "bool", expr: sql`${tickets.resolutionBreached}` };
+    // Runbooks: kind and state are held to their values by database checks.
+    case "runbook_kind":
+      return canonical(sql`(select ${runbooks.kind} from ${runbooks} where ${runbooks.id} = ${tickets.runbookId})`);
+    case "runbook_state":
+      return canonical(sql`(select ${runbooks.state} from ${runbooks} where ${runbooks.id} = ${tickets.runbookId})`);
+    case "is_runbook_task":
+      return { kind: "bool", expr: sql`(${tickets.runbookId} is not null and ${tickets.taskKey} is not null)` };
+    // No database check on this one, so it's read like free text.
+    case "created_via":
+      return text(tickets.createdVia);
+    case "confidential":
+      return { kind: "bool", expr: sql`${tickets.confidential}` };
+    case "due_at":
+      return time(tickets.dueAt);
     default:
       return null;
   }

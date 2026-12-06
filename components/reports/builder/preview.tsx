@@ -7,19 +7,12 @@ import type { Actor } from "@/lib/auth/actor";
 import { ValidationFailed } from "@/lib/errors";
 import { formatDayRange } from "@/lib/reports/format";
 import type { ReportDefinitionInput } from "@/lib/reports/definition";
+import { BUILT_IN_GROUP_OPTIONS } from "@/lib/reports/group-options";
 import { chainOptions } from "@/lib/reports/sql";
 import * as reports from "@/lib/services/reports";
+import { BUILTIN_FIELDS } from "@/lib/workflows/conditions";
 import type { BuilderOptions } from "./builder-form";
 
-const BUILT_IN_GROUP_OPTIONS = [
-  { value: "status", label: "Status" },
-  { value: "priority", label: "Priority" },
-  { value: "category", label: "Category" },
-  { value: "assignee", label: "Assignee" },
-  { value: "team", label: "Department" },
-  { value: "channel", label: "Channel" },
-  { value: "tag", label: "Tag" },
-];
 
 /** Everything the settings panel offers: fields to split and filter by, people and categories. */
 export async function loadBuilderOptions(actor: Actor): Promise<BuilderOptions> {
@@ -36,6 +29,7 @@ export async function loadBuilderOptions(actor: Actor): Promise<BuilderOptions> 
     assignees,
     categories,
     teams,
+    origins: BUILTIN_FIELDS.find((f) => f.field === "created_via")?.options ?? [],
     groupOptions: [...BUILT_IN_GROUP_OPTIONS, ...active.filter((f) => f.type !== "paragraph").map((f) => ({ value: `custom.${f.key}`, label: f.label }))],
   };
 }

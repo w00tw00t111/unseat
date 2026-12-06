@@ -14,7 +14,7 @@
 // Older links still work: view=mine|unassigned|open|ai_resolved, a plain-text
 // q, and status, priority, assignee, sla and cf.<key> become filters.
 
-import { AlertTriangle, Users } from "lucide-react";
+import { AlertTriangle, ListChecks, Users } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
@@ -163,6 +163,13 @@ export default async function TicketsPage({ searchParams }: PageProps<"/tickets"
             Shared view
           </span>
         )}
+        <Link
+          href="/runbooks/new"
+          className="press ml-auto inline-flex h-11 items-center gap-1.5 rounded-lg border bg-card px-3 text-[0.82rem] font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:h-8 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-secondary"
+        >
+          <ListChecks aria-hidden className="size-4" />
+          New runbook
+        </Link>
       </div>
 
       {left && (

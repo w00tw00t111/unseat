@@ -12,6 +12,7 @@ import { Input, Select } from "@/components/shell/form-controls";
 import { PRIORITY_LABEL, STATUS_LABEL } from "@/components/tickets/chips";
 import { RANGE_PRESETS } from "@/lib/reports/params";
 import { cn } from "@/lib/utils";
+import { MORE_FILTER_KEYS, MoreFilters, type MoreFilterValues } from "./more-filters";
 import { useSubmitEarlyChanges } from "./use-early-changes";
 
 export type ReportFilterField = { key: string; label: string; options: { value: string; label: string }[] };
@@ -27,6 +28,8 @@ export type ReportFilterValues = {
   team: string;
   groupBy: string;
   custom: Record<string, string>;
+  /** Created via, Confidential and the runbook fields, under "More filters". */
+  more: MoreFilterValues;
 };
 
 const QUIET_BUTTON = cn(
@@ -40,6 +43,7 @@ export function ReportFilters({
   assignees,
   categories,
   teams,
+  origins,
 }: {
   values: ReportFilterValues;
   fields: ReportFilterField[];
@@ -47,13 +51,18 @@ export function ReportFilters({
   categories: string[];
   /** Departments the viewer can see, labelled "IT › Network". */
   teams: { id: string; label: string }[];
+  /** "Created via" choices, labelled as the inbox labels them. */
+  origins: { value: string; label: string }[];
 }) {
   const form = useRef<HTMLFormElement>(null);
   const [range, setRange] = useState(values.range);
   const submit = () => form.current?.requestSubmit();
   useSubmitEarlyChanges(form);
-  const activeCount = [values.status, values.priority, values.category, values.assignee, values.team, ...Object.values(values.custom)].filter(Boolean).length;
+  const moreCount = MORE_FILTER_KEYS.filter((k) => values.more[k]).length;
+  const activeCount = [values.status, values.priority, values.category, values.assignee, values.team, ...Object.values(values.custom)].filter(Boolean).length + moreCount;
   const active = activeCount > 0;
+  // "More filters" opens by itself when one of them is set, so a set filter is never hidden.
+  const [moreOpen, setMoreOpen] = useState(moreCount > 0);
   // On a phone the field filters fold away behind one button (open when some are set),
   // so the numbers start on the first screen. From sm up they're always shown.
   const [fieldsOpen, setFieldsOpen] = useState(active);
@@ -171,6 +180,19 @@ export function ReportFilters({
             </Select>
           </span>
         ))}
+
+        <button
+          type="button"
+          aria-expanded={moreOpen}
+          aria-controls="report-more-filters"
+          onClick={() => setMoreOpen((o) => !o)}
+          className={cn(QUIET_BUTTON, "col-span-2 justify-self-start")}
+        >
+          {moreCount > 0 ? `More filters (${moreCount})` : "More filters"}
+          <ChevronDown aria-hidden className={cn("size-3.5 transition-transform duration-150 motion-reduce:transition-none", moreOpen && "rotate-180")} />
+        </button>
+        {/* Hidden, not removed, when folded: a set filter still goes with the next change. */}
+        <MoreFilters id="report-more-filters" open={moreOpen} values={values.more} origins={origins} onChange={submit} className={select} />
       </div>
 
       {active && (

@@ -3,17 +3,9 @@
 
 import { BUILDER_METRICS } from "@/lib/reports/catalog";
 import { RANGE_PRESETS, type ReportDefinitionInput } from "@/lib/reports/definition";
+import { BUILT_IN_GROUP_LABELS } from "@/lib/reports/group-options";
 
 const CHART_WORDS = { number: "number", bar: "bars", line: "line", column: "columns", table: "table" } as const;
-const BUILT_IN_GROUPS: Record<string, string> = {
-  status: "status",
-  priority: "priority",
-  category: "category",
-  assignee: "assignee",
-  team: "department",
-  channel: "channel",
-  tag: "tag",
-};
 
 /** `fieldLabels` maps custom field keys to their labels ("device_type" → "Device type"). */
 export function summarizeDefinition(def: ReportDefinitionInput, fieldLabels: Record<string, string> = {}): string {
@@ -22,7 +14,7 @@ export function summarizeDefinition(def: ReportDefinitionInput, fieldLabels: Rec
   let chart: string = CHART_WORDS[def.chart ?? "table"];
   const groupBy = def.groupBy ?? "none";
   if (groupBy !== "none") {
-    const label = groupBy.startsWith("custom.") ? (fieldLabels[groupBy.slice(7)] ?? groupBy.slice(7)) : (BUILT_IN_GROUPS[groupBy] ?? groupBy);
+    const label = groupBy.startsWith("custom.") ? (fieldLabels[groupBy.slice(7)] ?? groupBy.slice(7)) : (BUILT_IN_GROUP_LABELS[groupBy as keyof typeof BUILT_IN_GROUP_LABELS] ?? groupBy);
     chart += ` by ${label.toLowerCase()}`;
   }
   if (def.over && def.over !== "none") chart += `, per ${def.over}`;

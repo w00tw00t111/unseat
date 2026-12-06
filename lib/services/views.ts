@@ -33,6 +33,7 @@ import { Conflict, Forbidden, NotFound, ValidationFailed } from "@/lib/errors";
 import { writeAdminEvent } from "@/lib/settings";
 import { ConditionsSchema, fieldsUsed, validateConditions, type Conditions, type EvaluationContext, type FieldCatalog } from "@/lib/workflows/conditions";
 import { compileConditions } from "@/lib/workflows/conditions-sql";
+import { taskTicketsDefault } from "./tickets-query";
 import { parseInput } from "./shared";
 import { teamIdsOfUser } from "./teams";
 import { loadFieldCatalog } from "./workflows";
@@ -321,7 +322,8 @@ export async function countViews(actor: Actor): Promise<ViewCount[]> {
   // One "now" for every view, so they agree with each other.
   const context = await viewerContext(db, actor, new Date());
   const columns = counted.map(
-    (row, i) => sql`count(*) filter (where ${compileConditions(storedConditions(row), live, context)})::int as ${sql.identifier(`c${i}`)}`,
+    // Runbook task tickets count only in views that ask about them, as in the list.
+    (row, i) => sql`count(*) filter (where ${compileConditions(taskTicketsDefault(storedConditions(row)), live, context)})::int as ${sql.identifier(`c${i}`)}`,
   );
   // Only tickets this person may see count (their departments, assigned, shared).
   const [result] = (await db.execute(
@@ -353,7 +355,11 @@ export async function ticketFilterForView(actor: Actor, input: z.input<typeof Vi
     if (issues.length) throw new ValidationFailed(Object.fromEntries(issues.map((i) => [`conditions.${i.path}`, i.message])));
   }
   // ANDed with the access rule, so a view never reaches past what the person may see.
-  const where = and(ticketAccessWhere(actor), compileConditions(conditions, liveCatalog(catalog), await viewerContext(db, actor, now)))!;
+  // Runbook task tickets stay out unless the conditions ask about them (the same rule as the counts).
+  const where = and(
+    ticketAccessWhere(actor),
+    compileConditions(taskTicketsDefault(conditions), liveCatalog(catalog), await viewerContext(db, actor, now)),
+  )!;
   return { where, sort, archivedFields: archivedFieldsIn(conditions, catalog) };
 }
 

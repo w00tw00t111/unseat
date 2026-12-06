@@ -58,7 +58,8 @@ export async function sweepSla({ now = new Date(), limit = 200 }: SweepSlaInput 
   const candidates = await db
     .select({ id: tickets.id })
     .from(tickets)
-    .where(and(notInArray(tickets.status, ["resolved", "closed"]), isNull(tickets.slaPausedAt), or(firstDue, resolutionDue)))
+    // Runbook tickets and tasks are SLA-exempt (syncSla clears them); never warn about one.
+    .where(and(notInArray(tickets.status, ["resolved", "closed"]), isNull(tickets.slaPausedAt), isNull(tickets.runbookId), or(firstDue, resolutionDue)))
     .orderBy(asc(sql`least(${tickets.firstResponseDueAt}, ${tickets.resolutionDueAt})`))
     .limit(limit);
 
@@ -76,7 +77,7 @@ export async function sweepSla({ now = new Date(), limit = 200 }: SweepSlaInput 
 
 async function sweepTicket(tx: Tx, ticketId: string, now: Date): Promise<Outcome | null> {
   const [ticket] = await tx.select().from(tickets).where(eq(tickets.id, ticketId)).for("update");
-  if (!ticket || ticket.status === "resolved" || ticket.status === "closed" || ticket.slaPausedAt) return null;
+  if (!ticket || ticket.status === "resolved" || ticket.status === "closed" || ticket.slaPausedAt || ticket.runbookId) return null;
 
   const history = await loadSlaHistory(tx, ticket);
   const escalations = await escalationsFor(tx, ticket.slaPolicyId);
@@ -173,7 +174,7 @@ async function sweepTicket(tx: Tx, ticketId: string, now: Date): Promise<Outcome
  * - Breach: the assignee (if any), the leads and every admin.
  * Nobody is emailed about a ticket they couldn't open.
  */
-async function recipients(tx: Tx, stage: Stage, ticket: { id: string; teamId: string | null; assigneeId: string | null }): Promise<Recipient[]> {
+async function recipients(tx: Tx, stage: Stage, ticket: { id: string; teamId: string | null; assigneeId: string | null; confidential: boolean }): Promise<Recipient[]> {
   const { assigneeId } = ticket;
   if (stage === "warning" && assigneeId) return [{ userId: assigneeId, reason: { kind: "assignee" } }];
 
@@ -203,7 +204,7 @@ async function recipients(tx: Tx, stage: Stage, ticket: { id: string; teamId: st
     const role = roleOf.get(recipient.userId);
     if (!role) continue;
     const access = await loadTicketAccess(userActor({ id: recipient.userId, role }), tx);
-    if (canSeeTicket(access, { teamId: ticket.teamId, assigneeId, collaboratorIds })) visible.push(recipient);
+    if (canSeeTicket(access, { teamId: ticket.teamId, assigneeId, collaboratorIds, confidential: ticket.confidential })) visible.push(recipient);
   }
   return visible;
 }

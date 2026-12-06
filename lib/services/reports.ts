@@ -24,8 +24,8 @@ import { teamSubtreeOfUserSql } from "@/lib/auth/ticket-access";
 import { getDb, type Db } from "@/lib/db/client";
 import { ValidationFailed } from "@/lib/errors";
 import { DEFAULT_PRICES } from "@/lib/ai/provider-info";
-import { BUILDER_METRICS, type BuilderMetricId, type MetricUnit } from "@/lib/reports/catalog";
-import { FieldFiltersInput, MAX_LINE_SERIES, MAX_POINTS, ReportDefinition, pointCount, resolveRange, type ReportDefinitionInput } from "@/lib/reports/definition";
+import { BUILDER_METRICS, isRunbookMetric, type BuilderMetricId, type MetricUnit, type SampleNoun } from "@/lib/reports/catalog";
+import { MAX_LINE_SERIES, MAX_POINTS, ReportDefinition, pointCount, resolveRange, type ReportDefinitionInput } from "@/lib/reports/definition";
 import { BACKLOG_BUCKETS } from "@/lib/reports/metrics";
 import {
   BUILT_IN_GROUPS as GROUPS,
@@ -33,42 +33,44 @@ import {
   IS_OPEN,
   OTHER_GROUP,
   agentPublicReply,
-  fieldFilters,
   groupSpec,
   groupValue,
   inRange,
   labelFor,
   ticketScope,
-  type FieldFilters,
   type GroupSpec,
   type Range,
   type ReportField,
 } from "@/lib/reports/sql";
-import { isTimeZone } from "@/lib/reports/time";
 import { getSetting } from "@/lib/settings";
+import {
+  ReportFiltersInput,
+  bucketOf,
+  loadFields,
+  num,
+  numOrNull,
+  orgTimeZone,
+  prepare,
+  ratio,
+  runReportQuery,
+  scopedFilters,
+  type Bucketing,
+  type Cell,
+  type Keep,
+  type Ratio,
+  type SimpleRow,
+} from "./report-query";
+import { runbookRows } from "./reports-runbooks";
 import { parseInput } from "./shared";
 import { loadTeamNodes } from "./teams";
 
 export { ReportDefinition, type ReportDefinitionInput } from "@/lib/reports/definition";
 export type { ReportField } from "@/lib/reports/sql";
+export { ReportFiltersInput, type Cell, type Ratio, type ReportFilters } from "./report-query";
 
 // ---------------------------------------------------------------------------
 // Inputs
 // ---------------------------------------------------------------------------
-
-const MAX_RANGE_DAYS = 731;
-
-/** Shared by every report: a date range plus any field. */
-export const ReportFiltersInput = FieldFiltersInput.extend({
-  from: z.iso.datetime({ offset: true }),
-  to: z.iso.datetime({ offset: true }),
-})
-  .refine((f) => Date.parse(f.from) < Date.parse(f.to), { message: "The start date must be before the end date", path: ["from"] })
-  .refine((f) => Date.parse(f.to) - Date.parse(f.from) <= MAX_RANGE_DAYS * 86_400_000, {
-    message: "Pick a range of two years or less",
-    path: ["to"],
-  });
-export type ReportFilters = z.infer<typeof ReportFiltersInput>;
 
 /** Volume: the filters, and optionally whether to count per day or per week. */
 export const VolumeInput = z.intersection(ReportFiltersInput, z.object({ interval: z.enum(["day", "week"]).optional() }));
@@ -100,7 +102,6 @@ export const RunReportInput = z.object({
 // ---------------------------------------------------------------------------
 
 export type TimeStat = { median: number | null; p90: number | null; n: number };
-export type Ratio = { numerator: number; denominator: number; rate: number | null };
 
 export type Overview = {
   created: number;
@@ -167,12 +168,10 @@ export type ReportResult = {
   rows: { group: string | null; value: number }[];
 };
 
-/** One value of a metric and how many tickets (or runs) it is based on. */
-export type Cell = { value: number | null; n: number };
 
 export type RunReportResult = {
   definition: ReportDefinition;
-  metric: { id: BuilderMetricId; label: string; unit: MetricUnit; snapshot: boolean };
+  metric: { id: BuilderMetricId; label: string; unit: MetricUnit; snapshot: boolean; noun: SampleNoun };
   range: { from: string; to: string; fromDay: string; toDay: string; timeZone: string };
   /** The field the report is split by, or null. */
   groupLabel: string | null;
@@ -196,41 +195,6 @@ export type RunReportResult = {
 // Helpers
 // ---------------------------------------------------------------------------
 
-async function loadFields(): Promise<ReportField[]> {
-  const rows = (await getDb().execute(sql`
-    select key, label, type, options, archived_at is not null as archived, depends_on as "dependsOn"
-    from field_definitions where entity = 'ticket'
-    order by archived_at nulls first, position, created_at`)) as unknown as ReportField[];
-  return rows.map((r) => ({ ...r, options: r.options ?? [] }));
-}
-
-/** The organisation's time zone (Settings), which decides where report days start. */
-async function orgTimeZone(): Promise<string> {
-  const zone = (await getSetting("org")).timezone;
-  return zone && isTimeZone(zone) ? zone : "UTC";
-}
-
-const ratio = (numerator: number, denominator: number): Ratio => ({
-  numerator,
-  denominator,
-  rate: denominator > 0 ? numerator / denominator : null,
-});
-
-const num = (v: unknown): number => (v === null || v === undefined ? 0 : Number(v));
-const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
-
-async function prepare(actor: Actor, input: unknown) {
-  assertCan(actor, "reports.read");
-  const filters = parseInput(ReportFiltersInput, input);
-  const fields = await loadFields();
-  return { filters, fields, where: scopedFilters(actor, filters, fields), db: getDb() };
-}
-
-/** The field filters, limited to the tickets this person may see (admins: all). */
-function scopedFilters(actor: Actor, filters: FieldFilters, fields: ReportField[]): SQL {
-  return sql`${fieldFilters(filters, fields)} and ${ticketScope(actor)}`;
-}
-
 /** "IT › Network" labels for the department ids that appear as group values. */
 async function teamNames(db: Db, spec: GroupSpec): Promise<Map<string, string>> {
   if (spec.labelling.kind !== "team") return new Map();
@@ -246,20 +210,6 @@ async function userNames(db: Db, spec: GroupSpec, values: (string | null)[]): Pr
     sql`, `,
   )})`)) as unknown as { id: string; name: string }[];
   return new Map(rows.map((r) => [r.id, r.name]));
-}
-
-/**
- * Runs one report query with Postgres's JIT compiler off. The report queries
- * look expensive to the planner (percentiles, per-group subqueries), so
- * Postgres decides to compile them to machine code first, which on a 20k
- * ticket helpdesk took about a second, longer than the query itself.
- * "set local" only lasts for this transaction, so nothing else is affected.
- */
-async function runReportQuery(db: Db, query: SQL): Promise<Record<string, unknown>[]> {
-  return db.transaction(async (tx) => {
-    await tx.execute(sql`set local jit = off`);
-    return (await tx.execute(query)) as unknown as Record<string, unknown>[];
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -288,10 +238,6 @@ type AggRow = {
   reopened: number;
 };
 
-type Bucketing = { ts: SQL; unit: "day" | "week" | "month"; timeZone: string };
-
-/** A timestamp as the start of its day, week (Monday) or month, in the org time zone. */
-const bucketOf = (ts: SQL, b: Omit<Bucketing, "ts">) => sql`to_char(date_trunc(${b.unit}, (${ts}) at time zone ${b.timeZone}), 'YYYY-MM-DD')`;
 
 /**
  * The one query behind the headline numbers, the breakdown and the report
@@ -309,7 +255,7 @@ async function aggregate(
   r: Range,
   where: SQL,
   spec: GroupSpec,
-  options: { keep?: { values: string[]; includeNull: boolean }; bucket?: Bucketing } = {},
+  options: { keep?: Keep; bucket?: Bucketing } = {},
 ): Promise<AggRow[]> {
   const bucket = options.bucket;
   const rows = await runReportQuery(
@@ -574,7 +520,8 @@ export async function breakdown(actor: Actor, input: z.input<typeof BreakdownInp
   const { filters: f, groupBy } = parseInput(BreakdownInput, input);
   const fields = await loadFields();
   const where = scopedFilters(actor, f, fields);
-  const spec = groupSpec(groupBy, fields);
+  // Grouping by Due needs the time zone to know which month a due time is in.
+  const spec = groupSpec(groupBy, fields, groupBy === "due" ? await orgTimeZone() : undefined);
   const db = getDb();
   const rows = (await aggregate(db, f, where, spec)).filter((a) => !isEmpty(a));
   const names = await userNames(db, spec, rows.map((r) => r.group));
@@ -687,6 +634,9 @@ function cellOf(metric: BuilderMetricId, a: AggRow): Cell {
       return { value: a.breaches, n: a.breaches };
     case "ai_cost":
       throw new Error("AI cost is counted from AI runs, not tickets");
+    default:
+      // Runbook metrics are counted from runbooks: lib/services/reports-runbooks.ts.
+      throw new Error(`${metric} is counted from runbooks, not tickets`);
   }
 }
 
@@ -710,14 +660,12 @@ function bucketTimestamp(metric: BuilderMetricId): SQL {
   }
 }
 
-/** One row of the event-count or AI-run queries. */
-type SimpleRow = { group: string | null; bucket: string | null; value: number | null; n: number; unpriced?: string[] };
 
 /** A steady order for ties: by group value, with "(none)" last. */
 const byKey = (a: SimpleRow, b: SimpleRow) => (a.group === null ? 1 : b.group === null ? -1 : a.group.localeCompare(b.group));
 
 /** SLA breach events, counted per group (and bucket). A ticket breached twice counts twice. */
-async function breachCounts(db: Db, r: Range, where: SQL, spec: GroupSpec, keep?: { values: string[]; includeNull: boolean }, bucket?: Omit<Bucketing, "ts">) {
+async function breachCounts(db: Db, r: Range, where: SQL, spec: GroupSpec, keep?: Keep, bucket?: Omit<Bucketing, "ts">) {
   const rows = (await runReportQuery(
     db,
     sql`
@@ -731,7 +679,7 @@ async function breachCounts(db: Db, r: Range, where: SQL, spec: GroupSpec, keep?
 }
 
 /** AI cost per group (and bucket), priced per model like aiCost(). */
-async function costs(db: Db, r: Range, where: SQL, spec: GroupSpec, keep?: { values: string[]; includeNull: boolean }, bucket?: Omit<Bucketing, "ts">) {
+async function costs(db: Db, r: Range, where: SQL, spec: GroupSpec, keep?: Keep, bucket?: Omit<Bucketing, "ts">) {
   const rows = (await runReportQuery(
     db,
     sql`
@@ -767,7 +715,7 @@ export async function runReport(actor: Actor, input: ReportDefinitionInput): Pro
   const timeZone = await orgTimeZone();
   const range = resolveRange(def.range, timeZone);
   const metric = BUILDER_METRICS[def.metric];
-  const spec = groupSpec(def.groupBy, fields);
+  const spec = groupSpec(def.groupBy, fields, timeZone);
   const noGroup = groupSpec("none", fields);
   const where = scopedFilters(actor, def.filters, fields);
   const grouped = def.groupBy !== "none";
@@ -778,8 +726,9 @@ export async function runReport(actor: Actor, input: ReportDefinitionInput): Pro
   const db = getDb();
 
   // One function per kind of source, all answering "metric per group (per bucket)".
-  const measure = async (s: GroupSpec, keep?: { values: string[]; includeNull: boolean }, withBuckets = false): Promise<SimpleRow[]> => {
+  const measure = async (s: GroupSpec, keep?: Keep, withBuckets = false): Promise<SimpleRow[]> => {
     const b = withBuckets && interval ? { unit: interval, timeZone } : undefined;
+    if (isRunbookMetric(metric.id)) return runbookRows(db, metric.id, { actor, filters: def.filters, fields, range, timeZone }, s, keep, b);
     if (metric.id === "ai_cost") return costs(db, range, where, s, keep, b);
     if (metric.id === "sla_breaches" && b) return breachCounts(db, range, where, s, keep, b);
     const rows = await aggregate(db, range, where, s, { keep, bucket: b ? { ...b, ts: bucketTimestamp(metric.id) } : undefined });
@@ -792,7 +741,7 @@ export async function runReport(actor: Actor, input: ReportDefinitionInput): Pro
 
   const result: RunReportResult = {
     definition: def,
-    metric: { id: metric.id, label: metric.label, unit: metric.unit, snapshot: metric.snapshot },
+    metric: { id: metric.id, label: metric.label, unit: metric.unit, snapshot: metric.snapshot, noun: metric.noun ?? "ticket" },
     range: { ...range, timeZone },
     groupLabel: grouped ? spec.label : null,
     groupNote: grouped ? (spec.note ?? null) : null,
@@ -884,7 +833,14 @@ export async function run(actor: Actor, input: z.input<typeof RunReportInput>): 
   }
   const f = parseInput(ReportFiltersInput, { ...(data.filters as object), from: data.from, to: data.to });
   const fields = await loadFields();
-  const spec = groupSpec(data.groupBy ?? "none", fields);
+  const spec = groupSpec(data.groupBy ?? "none", fields, data.groupBy === "due" ? await orgTimeZone() : undefined);
+  if (isRunbookMetric(metricId)) {
+    const timeZone = await orgTimeZone();
+    const found = await runbookRows(getDb(), metricId, { actor, filters: f, fields, range: f, timeZone }, spec);
+    // Ungrouped: always exactly one row, like the ticket metrics.
+    const picked = data.groupBy ? found : [found[0] ?? { group: null, value: 0 }];
+    return { metric: data.metric, rows: picked.map((r) => ({ group: data.groupBy ? r.group : null, value: r.value ?? 0 })) };
+  }
   let rows = await aggregate(getDb(), f, scopedFilters(actor, f, fields), spec);
   // Ungrouped: always exactly one row (zeros when nothing matches). Grouped: only groups with something in them.
   rows = data.groupBy ? rows.filter((a) => !isEmpty(a)) : [rows[0] ?? emptyAgg()];

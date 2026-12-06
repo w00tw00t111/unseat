@@ -24,7 +24,19 @@ const KEYS = [
   ["E", "Resolve"],
 ] as const;
 
-export function TicketShortcuts({ number, resolved }: { number: number; resolved: boolean }) {
+export function TicketShortcuts({
+  number,
+  resolved,
+  notesOnly = false,
+  canResolve = true,
+}: {
+  number: number;
+  resolved: boolean;
+  /** Runbook tasks take notes only: no Reply key. */
+  notesOnly?: boolean;
+  /** False on a running runbook, which resolves itself: no Resolve key. */
+  canResolve?: boolean;
+}) {
   const [, start] = useTransition();
   const [message, setMessage] = useState("");
 
@@ -32,13 +44,13 @@ export function TicketShortcuts({ number, resolved }: { number: number; resolved
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTyping(event.target)) return;
       const key = event.key.toLowerCase();
-      if (key === "r" || key === "n") {
+      if ((key === "r" && !notesOnly) || key === "n") {
         event.preventDefault();
         window.dispatchEvent(new CustomEvent(COMPOSE_EVENT, { detail: { mode: key === "r" ? "reply" : "note" } }));
       } else if (key === "a") {
         event.preventDefault();
         document.getElementById("ticket-assignee")?.focus();
-      } else if (key === "e" && !resolved) {
+      } else if (key === "e" && !resolved && canResolve) {
         event.preventDefault();
         start(async () => {
           const result = await updateTicketAction(number, { status: "resolved" }, "Ticket resolved");
@@ -48,7 +60,8 @@ export function TicketShortcuts({ number, resolved }: { number: number; resolved
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [number, resolved]);
+  }, [number, resolved, notesOnly, canResolve]);
+  const keys = KEYS.filter(([key]) => !(key === "R" && notesOnly) && !(key === "E" && !canResolve));
 
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.75rem] text-muted-foreground">
@@ -59,7 +72,7 @@ export function TicketShortcuts({ number, resolved }: { number: number; resolved
         <Keyboard aria-hidden className="size-3.5" />
         Shortcuts
       </span>
-      {KEYS.map(([key, label]) => (
+      {keys.map(([key, label]) => (
         <span key={key} className="inline-flex items-center gap-1">
           <kbd className="inline-grid h-5 min-w-5 place-items-center rounded border bg-card px-1 font-mono text-[0.68rem] text-foreground">{key}</kbd>
           {label}

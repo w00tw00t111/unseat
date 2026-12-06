@@ -27,9 +27,19 @@ import { cn } from "@/lib/utils";
 
 const BUTTON = "h-11 sm:h-8";
 type Status = { tone: "error" | "success"; text: string } | null;
-type Options = { fields: ReportField[]; assignees: { id: string; name: string }[]; categories: string[]; teams: { id: string; label: string }[] };
+type Options = {
+  fields: ReportField[];
+  assignees: { id: string; name: string }[];
+  categories: string[];
+  teams: { id: string; label: string }[];
+  /** "Created via" choices, labelled as the inbox labels them. */
+  origins: { value: string; label: string }[];
+};
 
 const REFRESH = [30, 60, 120, 300, 600];
+
+/** Report filters a wallboard doesn't take here: status (each tile decides) and department (its own picker). */
+const NOT_ON_WALLBOARDS = new Set(["status", "team"]);
 const refreshLabel = (s: number) => (s < 60 ? `Every ${s} seconds` : s === 60 ? "Every minute" : `Every ${s / 60} minutes`);
 
 function ago(iso: string | null): string {
@@ -195,7 +205,7 @@ function BoardDialog({
   const [error, setError] = useState<{ message: string; issues: Record<string, string> } | null>(null);
   // Status isn't offered: each number decides which tickets count (open, resolved today...).
   // Departments get their own picker below.
-  const defs = filterDefs(options.fields, options.assignees, options.categories).filter((d) => d.key !== "status" && d.key !== "team");
+  const defs = filterDefs(options.fields, options.assignees, options.categories, [], options.origins).filter((d) => !NOT_ON_WALLBOARDS.has(d.key));
   const chosenTeams = filters.team ?? [];
   const toggleTeam = (id: string, on: boolean) =>
     setFilters((f) => {

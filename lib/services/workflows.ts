@@ -17,7 +17,7 @@ import { z } from "zod";
 import { workflowActor, type Actor } from "@/lib/auth/actor";
 import { assertCan } from "@/lib/auth/can";
 import { getDb } from "@/lib/db/client";
-import { fieldDefinitions, ticketEvents, tickets, users, workflowRuns, workflows } from "@/lib/db/schema";
+import { fieldDefinitions, runbooks, ticketEvents, tickets, users, workflowRuns, workflows } from "@/lib/db/schema";
 import { NotFound, ValidationFailed } from "@/lib/errors";
 import { writeTicketEvent } from "@/lib/events/write-ticket-event";
 import { formatFieldValue, type FieldDefForSchema } from "@/lib/fields/schema";
@@ -136,6 +136,13 @@ const factColumns = {
   tags: tickets.tags,
   assigneeId: tickets.assigneeId,
   teamId: tickets.teamId,
+  createdVia: tickets.createdVia,
+  confidential: tickets.confidential,
+  runbookId: tickets.runbookId,
+  taskKey: tickets.taskKey,
+  dueAt: tickets.dueAt,
+  runbookKind: runbooks.kind,
+  runbookState: runbooks.state,
   channel: tickets.channel,
   summary: tickets.summary,
   aiState: tickets.aiState,
@@ -158,7 +165,11 @@ const factColumns = {
 };
 
 function factsQuery(db: DbOrTx) {
-  return db.select(factColumns).from(tickets).innerJoin(requesters, eq(requesters.id, tickets.requesterId));
+  return db
+    .select(factColumns)
+    .from(tickets)
+    .innerJoin(requesters, eq(requesters.id, tickets.requesterId))
+    .leftJoin(runbooks, eq(runbooks.id, tickets.runbookId));
 }
 
 type FactRow = Awaited<ReturnType<typeof factsQuery>>[number];
@@ -189,6 +200,12 @@ function factValues(row: FactRow, now: Date = new Date()): Record<string, unknow
     first_response_breached: row.firstResponseBreached,
     resolution_breached: row.resolutionBreached,
     sla_status: slaStatusOf(row, now),
+    runbook_kind: row.runbookKind ?? null,
+    runbook_state: row.runbookState ?? null,
+    is_runbook_task: row.runbookId !== null && row.taskKey !== null,
+    created_via: row.createdVia,
+    confidential: row.confidential,
+    due_at: row.dueAt?.toISOString() ?? null,
   };
   for (const [key, value] of Object.entries(row.custom ?? {})) values[`custom.${key}`] = value;
   return values;

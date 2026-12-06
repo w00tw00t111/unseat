@@ -18,7 +18,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { CHANNELS, TICKET_PRIORITIES, TICKET_STATUSES } from "@/lib/db/schema/enums";
+import { CHANNELS, RUNBOOK_KINDS, RUNBOOK_STATES, TICKET_PRIORITIES, TICKET_STATUSES } from "@/lib/db/schema/enums";
 import type { FieldFilters, ReportField } from "@/lib/reports/sql";
 import { cn } from "@/lib/utils";
 
@@ -28,6 +28,8 @@ type Option = { value: string; label: string };
 type FilterDef =
   | { key: string; label: string; kind: "multi"; options: Option[] }
   | { key: string; label: string; kind: "yesno" }
+  // One value from a short list; `emptyLabel` says what no choice means.
+  | { key: string; label: string; kind: "single"; emptyLabel: string; options: Option[] }
   | { key: string; label: string; kind: "exact"; inputType: "text" | "number" | "date" | "url" };
 
 const title = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -37,6 +39,8 @@ export function filterDefs(
   assignees: { id: string; name: string }[],
   categories: string[],
   teams: { id: string; label: string }[] = [],
+  /** "Created via" choices, labelled as the inbox labels them. */
+  origins: Option[] = [],
 ): FilterDef[] {
   const people = assignees.map((a) => ({ value: a.id, label: a.name }));
   const defs: FilterDef[] = [
@@ -47,6 +51,32 @@ export function filterDefs(
     { key: "team", label: "Department", kind: "multi", options: [{ value: "none", label: "No department" }, ...teams.map((t) => ({ value: t.id, label: t.label }))] },
     { key: "channel", label: "Channel", kind: "multi", options: CHANNELS.map((c) => ({ value: c, label: title(c) })) },
     { key: "tag", label: "Tag", kind: "exact", inputType: "text" },
+    { key: "created_via", label: "Created via", kind: "multi", options: origins },
+    { key: "confidential", label: "Confidential", kind: "yesno" },
+    // HR Runbooks. Task tickets are left out unless this filter asks for them.
+    { key: "runbook_kind", label: "Runbook kind", kind: "multi", options: RUNBOOK_KINDS.map((k) => ({ value: k, label: title(k) })) },
+    { key: "runbook_state", label: "Runbook state", kind: "multi", options: RUNBOOK_STATES.map((k) => ({ value: k, label: title(k) })) },
+    {
+      key: "is_runbook_task",
+      label: "Is runbook task",
+      kind: "single",
+      emptyLabel: "No (tasks are left out)",
+      options: [
+        { value: "yes", label: "Yes, only tasks" },
+        { value: "any", label: "Tasks and other tickets" },
+      ],
+    },
+    {
+      key: "due",
+      label: "Due",
+      kind: "single",
+      emptyLabel: "Any",
+      options: [
+        { value: "overdue", label: "Overdue now" },
+        { value: "set", label: "Has a due time" },
+        { value: "none", label: "No due time" },
+      ],
+    },
   ];
   for (const f of fields) {
     if (f.archived || f.type === "paragraph") continue;
@@ -60,10 +90,50 @@ export function filterDefs(
 }
 
 // Reading and writing one filter by key ("priority", "assignee", "custom.device_type").
-const BUILT_IN_LISTS = { status: "status", priority: "priority", category: "category", team: "team", channel: "channel", assignee: "assigneeId" } as const;
+const BUILT_IN_LISTS = {
+  status: "status",
+  priority: "priority",
+  category: "category",
+  team: "team",
+  channel: "channel",
+  assignee: "assigneeId",
+  created_via: "createdVia",
+  runbook_kind: "runbookKind",
+  runbook_state: "runbookState",
+} as const;
+
+/** One-value filters, as the strings the controls hold and back. */
+const SCALARS: Record<string, { read: (f: FieldFilters) => string | undefined; write: (f: FieldFilters, v: string | undefined) => void }> = {
+  confidential: {
+    read: (f) => (f.confidential === undefined ? undefined : String(f.confidential)),
+    write: (f, v) => {
+      if (v) f.confidential = v === "true";
+      else delete f.confidential;
+    },
+  },
+  is_runbook_task: {
+    read: (f) => (f.isRunbookTask === "any" ? "any" : f.isRunbookTask === true ? "yes" : undefined),
+    write: (f, v) => {
+      if (v === "any") f.isRunbookTask = "any";
+      else if (v === "yes") f.isRunbookTask = true;
+      else delete f.isRunbookTask;
+    },
+  },
+  due: {
+    read: (f) => f.due,
+    write: (f, v) => {
+      if (v === "overdue" || v === "set" || v === "none") f.due = v;
+      else delete f.due;
+    },
+  },
+};
 
 function getValue(f: FieldFilters, key: string): string[] {
   if (key === "tag") return f.tag ? [f.tag] : [];
+  if (key in SCALARS) {
+    const v = SCALARS[key].read(f);
+    return v === undefined ? [] : [v];
+  }
   if (key in BUILT_IN_LISTS) return (f[BUILT_IN_LISTS[key as keyof typeof BUILT_IN_LISTS]] as string[] | undefined) ?? [];
   const raw = f.custom?.[key.slice("custom.".length)];
   if (raw === undefined) return [];
@@ -75,6 +145,8 @@ function setValue(f: FieldFilters, key: string, values: string[] | null): FieldF
   if (key === "tag") {
     if (values?.[0]) next.tag = values[0];
     else delete next.tag;
+  } else if (key in SCALARS) {
+    SCALARS[key].write(next, values?.[0] || undefined);
   } else if (key in BUILT_IN_LISTS) {
     const prop = BUILT_IN_LISTS[key as keyof typeof BUILT_IN_LISTS];
     if (values?.length) (next as Record<string, unknown>)[prop] = values;
@@ -93,6 +165,7 @@ function activeKeys(f: FieldFilters): string[] {
   const keys: string[] = [];
   for (const [key, prop] of Object.entries(BUILT_IN_LISTS)) if ((f[prop] as string[] | undefined)?.length) keys.push(key);
   if (f.tag) keys.push("tag");
+  for (const key of Object.keys(SCALARS)) if (SCALARS[key].read(f) !== undefined) keys.push(key);
   for (const k of Object.keys(f.custom ?? {})) keys.push(`custom.${k}`);
   return keys;
 }
@@ -140,6 +213,15 @@ export function FilterEditor({
               </label>
               {def.kind === "multi" ? (
                 <MultiPicker id={id} label={def.label} options={def.options} value={current} onChange={(v) => change(key, v)} />
+              ) : def.kind === "single" ? (
+                <Select id={id} value={current[0] ?? ""} onChange={(e) => change(key, e.target.value ? [e.target.value] : [])}>
+                  <option value="">{def.emptyLabel}</option>
+                  {def.options.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </Select>
               ) : def.kind === "yesno" ? (
                 <Select id={id} value={current[0] ?? ""} onChange={(e) => change(key, e.target.value ? [e.target.value] : [])}>
                   <option value="">Any</option>

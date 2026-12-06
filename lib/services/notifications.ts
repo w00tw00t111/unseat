@@ -38,7 +38,7 @@ function appUrl(): string {
 }
 
 /** Why someone gets an SLA email, shown as one line under its intro. */
-export type NotificationReason = { kind: "assignee" | "department_lead" | "admin"; department?: string };
+export type NotificationReason = { kind: "assignee" | "department_lead" | "admin" | "collaborator"; department?: string };
 
 /** The line that says why this person got the email, or null for none. Pure, for tests. */
 export function reasonLine(reason: unknown): string | null {
@@ -46,6 +46,7 @@ export function reasonLine(reason: unknown): string | null {
   const { kind, department } = reason as NotificationReason;
   if (kind === "assignee") return "You're getting this as the ticket's assignee.";
   if (kind === "admin") return "You're getting this as an admin.";
+  if (kind === "collaborator") return "You're getting this because you were added to the ticket.";
   if (kind === "department_lead") {
     return department ? `You're getting this as a lead of the ${department} department.` : "You're getting this as a department lead.";
   }
@@ -57,6 +58,15 @@ export function reasonLine(reason: unknown): string | null {
  * the change that caused it. Returns the job id, or null when this
  * notification already exists (same idempotency key) or the user isn't staff.
  */
+// Extra body lines are plain text from our own code, but may quote ticket
+// subjects (untrusted): cap them so one email can't grow without limit.
+const MAX_EXTRA_LINES = 40;
+const MAX_LINE_LENGTH = 300;
+function boundedLines(lines: string[]): string[] {
+  const kept = lines.slice(0, MAX_EXTRA_LINES).map((l) => (l.length > MAX_LINE_LENGTH ? `${l.slice(0, MAX_LINE_LENGTH - 1)}…` : l));
+  return lines.length > MAX_EXTRA_LINES ? [...kept, `…and ${lines.length - MAX_EXTRA_LINES} more`] : kept;
+}
+
 export async function queueAgentNotification(
   tx: DbOrTx,
   input: {
@@ -67,13 +77,15 @@ export async function queueAgentNotification(
     idempotencyKey: string;
     /** Why they're told (SLA emails): kept with the notification, rendered as one line. The key doesn't include it. */
     reason?: NotificationReason;
+    /** Extra lines for the email body under the reason, e.g. the open tasks of an at-risk runbook. Kept in meta. */
+    lines?: string[];
   },
 ): Promise<string | null> {
   const [user] = await tx.select({ id: users.id, role: users.role }).from(users).where(eq(users.id, input.userId));
   if (!user || (user.role !== "agent" && user.role !== "admin")) return null;
   // Never email someone about a ticket they can't see (another team's ticket).
   const [ticket] = await tx
-    .select({ id: tickets.id, teamId: tickets.teamId, assigneeId: tickets.assigneeId })
+    .select({ id: tickets.id, teamId: tickets.teamId, assigneeId: tickets.assigneeId, confidential: tickets.confidential })
     .from(tickets)
     .where(eq(tickets.id, input.ticketId));
   if (!ticket || !(await userCanSeeTicket(tx, user, ticket))) return null;
@@ -91,7 +103,9 @@ export async function queueAgentNotification(
       // notification by equality instead of searching Message-IDs (D48).
       replyToken: tokenFromNotificationId(emailMessageId),
       idempotencyKey: input.idempotencyKey,
-      ...(input.reason ? { meta: { reason: input.reason } } : {}),
+      ...(input.reason || input.lines?.length
+        ? { meta: { ...(input.reason ? { reason: input.reason } : {}), ...(input.lines?.length ? { lines: boundedLines(input.lines) } : {}) } }
+        : {}),
     })
     .onConflictDoNothing({ target: notifications.idempotencyKey })
     .returning({ id: notifications.id });
@@ -114,7 +128,13 @@ const INTRO: Record<NotificationType, string> = {
   sla_warning: "A ticket is close to breaching its SLA.",
   sla_breached: "A ticket has breached its SLA.",
   collaborator_added: "You were added to a ticket.",
+  runbook_task: "A runbook task is ready for you.",
+  runbook_task_overdue: "A runbook task is overdue.",
+  runbook_at_risk: "A runbook isn't ready for its start date.",
 };
+
+/** Runbook emails are about task tickets, which never email a requester: no "reply to answer" footer. */
+const RUNBOOK_TYPES = new Set<NotificationType>(["runbook_task", "runbook_task_overdue", "runbook_at_risk"]);
 
 /** Send one stored notification. Does nothing if it was already sent. */
 export async function deliverNotification(notificationId: string, db: Db = getDb()): Promise<void> {
@@ -130,6 +150,7 @@ export async function deliverNotification(notificationId: string, db: Db = getDb
       summary: tickets.summary,
       teamId: tickets.teamId,
       assigneeId: tickets.assigneeId,
+      confidential: tickets.confidential,
     })
     .from(notifications)
     .innerJoin(users, eq(users.id, notifications.userId))
@@ -146,6 +167,7 @@ export async function deliverNotification(notificationId: string, db: Db = getDb
     id: row.notification.ticketId,
     teamId: row.teamId,
     assigneeId: row.assigneeId,
+    confidential: row.confidential,
   });
   const skipped = row.agentCustom?.notifyByEmail === false ? "opted_out" : !canSee ? "no_access" : null;
   if (skipped) {
@@ -171,10 +193,13 @@ export async function deliverNotification(notificationId: string, db: Db = getDb
   const replyTo = token
     ? { address: notificationReplyAddress(sender.address, token), name: sender.name }
     : { address: sender.address, name: sender.name };
-  const why = reasonLine((row.notification.meta as Record<string, unknown> | null)?.reason);
+  const meta = (row.notification.meta as Record<string, unknown> | null) ?? {};
+  const why = reasonLine(meta.reason);
+  const extra = Array.isArray(meta.lines) ? boundedLines(meta.lines.filter((l): l is string => typeof l === "string")) : [];
   const lines = [
     INTRO[row.notification.type],
     ...(why ? [why] : []),
+    ...(extra.length ? ["", ...extra] : []),
     "",
     `#${row.ticketNumber}: ${row.subject}`,
     `Open ticket: ${appUrl()}/tickets/${row.ticketNumber}`,
@@ -186,8 +211,12 @@ export async function deliverNotification(notificationId: string, db: Db = getDb
   lines.push(
     "",
     "--",
-    "Reply to this email to answer the requester. Your reply is sent from the support address.",
-    "Replies can't change the ticket's status, fields or assignee.",
+    ...(RUNBOOK_TYPES.has(row.notification.type)
+      ? ["Open the ticket to work on it. A reply to this email is kept on the ticket as an internal note, never sent to anyone."]
+      : [
+          "Reply to this email to answer the requester. Your reply is sent from the support address.",
+          "Replies can't change the ticket's status, fields or assignee.",
+        ]),
   );
 
   const sent = await getEmailAdapter().send({

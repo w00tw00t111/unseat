@@ -26,30 +26,24 @@ import {
 } from "@/components/reports/overview-sections";
 import { ReportCard, ExportLink } from "@/components/reports/report-card";
 import { ReportFilters } from "@/components/reports/report-filters";
+import { RunbookSection, RunbookSkeleton } from "@/components/reports/runbook-sections";
 import { ReportsNav } from "@/components/reports/reports-nav";
 import { buttonVariants } from "@/components/ui/button";
 import { requireStaff } from "@/lib/auth/session";
 import { previousPeriod } from "@/lib/reports/delta";
 import { formatDayRange } from "@/lib/reports/format";
 import { parseReportParams, reportQuery, type ReportParams } from "@/lib/reports/params";
+import { BUILT_IN_GROUP_OPTIONS } from "@/lib/reports/group-options";
 import { chainOptions } from "@/lib/reports/sql";
 import * as reports from "@/lib/services/reports";
 import { cn } from "@/lib/utils";
+import { BUILTIN_FIELDS } from "@/lib/workflows/conditions";
 
 export const metadata: Metadata = { title: "Reports" };
 
 // Reads the database on every request (docs/decisions.md D30).
 export const instant = false;
 
-const BUILT_IN_GROUP_OPTIONS = [
-  { value: "status", label: "Status" },
-  { value: "priority", label: "Priority" },
-  { value: "category", label: "Category" },
-  { value: "assignee", label: "Assignee" },
-  { value: "team", label: "Department" },
-  { value: "channel", label: "Channel" },
-  { value: "tag", label: "Tag" },
-];
 
 
 function exportHref(p: ReportParams, report: string) {
@@ -172,7 +166,16 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
             team: one(raw.team),
             groupBy: params.groupBy,
             custom: Object.fromEntries(filterFields.map((f) => [f.key, one(raw[`cf.${f.key}`])])),
+            more: {
+              createdVia: one(raw.createdVia),
+              confidential: one(raw.confidential),
+              runbookKind: one(raw.runbookKind),
+              runbookState: one(raw.runbookState),
+              task: one(raw.task),
+              due: one(raw.due),
+            },
           }}
+          origins={BUILTIN_FIELDS.find((f) => f.field === "created_via")?.options ?? []}
           fields={filterFields}
           assignees={assignees}
           categories={categories}
@@ -233,6 +236,16 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
           <AiCostBody actor={actor} params={params} />
         </Suspense>
       </ReportCard>
+
+      <section id="runbooks" aria-labelledby="runbooks-title" className="mt-8">
+        <h2 id="runbooks-title" className="text-[1.05rem] font-semibold tracking-tight">
+          HR Runbooks
+        </h2>
+        <p className="mt-0.5 text-[0.78rem] text-muted-foreground">Onboarding and offboarding, counted per runbook. The filters above apply to each runbook&apos;s own ticket.</p>
+        <Suspense fallback={<RunbookSkeleton />}>
+          <RunbookSection actor={actor} params={params} />
+        </Suspense>
+      </section>
 
       <p className="mt-4 text-[0.75rem] text-muted-foreground">
         Want these numbers in Power BI, Metabase or Excel? Connect a read-only database user to the <code className="font-mono">reporting</code> views (see docs/reporting-views.md).

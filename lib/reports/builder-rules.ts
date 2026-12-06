@@ -8,8 +8,13 @@ import type { ChartType, ReportDefinitionInput } from "@/lib/reports/definition"
 
 type Def = ReportDefinitionInput;
 
-/** The first group a bar chart falls back to when none is picked. */
-const DEFAULT_GROUP = "category";
+/** The group a bar chart falls back to when none is picked: the split that answers the metric's usual question. */
+export function defaultGroupFor(metric: Def["metric"]): string {
+  if (metric === "runbooks_open") return "runbook_state";
+  if (metric === "runbook_tasks_overdue") return "team";
+  if (metric.startsWith("runbook")) return "runbook_kind";
+  return "category";
+}
 
 /** Adjusts a definition after one setting changed, so it stays valid. */
 export function reconcile(def: Def, changed: "metric" | "chart" | "groupBy" | "over"): Def {
@@ -31,7 +36,7 @@ export function reconcile(def: Def, changed: "metric" | "chart" | "groupBy" | "o
       next.groupBy = "none";
       next.over = "none";
     } else if (chart === "bar") {
-      if (!grouped) next.groupBy = DEFAULT_GROUP;
+      if (!grouped) next.groupBy = defaultGroupFor(next.metric);
       next.over = "none";
     } else if (chart === "line" || chart === "column") {
       if (snapshot) {

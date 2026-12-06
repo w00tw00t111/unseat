@@ -201,6 +201,14 @@ const sameTime = (a: Date | null, b: Date | null) => (a?.getTime() ?? null) === 
 export async function syncSla(tx: Tx, actor: Actor, ticketId: string, options: SyncSlaOptions = {}): Promise<void> {
   const [ticket] = await tx.select().from(tickets).where(eq(tickets.id, ticketId)).for("update");
   if (!ticket) return;
+  // Runbooks stay out of SLA policies, the runbook ticket and its tasks alike,
+  // in every state: their targets are the tasks' due dates and the key date,
+  // checked by the runbook sweep. A ticket that picked up an SLA before (or
+  // joined a runbook later) has it removed, on record.
+  if (ticket.runbookId !== null) {
+    await clearSla(tx, actor, ticket);
+    return;
+  }
   const now = options.now ?? (await databaseNow(tx));
   const config = await loadSlaConfig(tx);
   const history = await loadSlaHistory(tx, ticket);
@@ -323,6 +331,54 @@ export async function syncSla(tx: Tx, actor: Actor, ticketId: string, options: S
     await tx.update(tickets).set({ ...patch, updatedAt: ticket.updatedAt }).where(eq(tickets.id, ticketId));
   }
   for (const event of events) await writeTicketEvent(tx, actor, event);
+}
+
+/**
+ * Take every SLA column off a ticket that's exempt (a runbook ticket or
+ * task). There's no "SLA removed" event type, so the change is a
+ * field_changed on "sla_policy" with the old dates in meta (Rule 6). Does
+ * nothing when the ticket has no SLA, so it's safe on every sync.
+ */
+async function clearSla(tx: Tx, actor: Actor, ticket: typeof tickets.$inferSelect): Promise<void> {
+  const hasSla =
+    ticket.slaPolicyId !== null ||
+    ticket.firstResponseDueAt !== null ||
+    ticket.firstResponseWarnAt !== null ||
+    ticket.resolutionDueAt !== null ||
+    ticket.resolutionWarnAt !== null ||
+    ticket.slaPausedAt !== null ||
+    ticket.firstResponseBreached ||
+    ticket.resolutionBreached;
+  if (!hasSla) return;
+  await tx
+    .update(tickets)
+    .set({
+      slaPolicyId: null,
+      firstResponseDueAt: null,
+      firstResponseWarnAt: null,
+      resolutionDueAt: null,
+      resolutionWarnAt: null,
+      slaPausedAt: null,
+      firstResponseBreached: false,
+      resolutionBreached: false,
+      // Not an edit: keep the inbox's "updated" time, as the recompute does.
+      updatedAt: ticket.updatedAt,
+    })
+    .where(eq(tickets.id, ticket.id));
+  await writeTicketEvent(tx, actor, {
+    ticketId: ticket.id,
+    type: "field_changed",
+    field: "sla_policy",
+    oldValue: ticket.slaPolicyId,
+    newValue: null,
+    meta: {
+      reason: "runbook",
+      firstResponseDueAt: ticket.firstResponseDueAt?.toISOString() ?? null,
+      resolutionDueAt: ticket.resolutionDueAt?.toISOString() ?? null,
+      firstResponseBreached: ticket.firstResponseBreached,
+      resolutionBreached: ticket.resolutionBreached,
+    },
+  });
 }
 
 function keep(dueAt: Date | null, warnAt: Date | null): DueDates | null {

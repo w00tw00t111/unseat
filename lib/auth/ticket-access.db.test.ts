@@ -2,7 +2,8 @@
 // (canSeeTicket), must pick exactly the same tickets for every kind of
 // person: admins, team members, parent-team members, sub-team members, an
 // agent in no team, assignees and collaborators outside their teams,
-// requesters, and the system actors.
+// requesters, and the system actors; and confidential tickets, which only
+// admins, the system actors, the assignee and collaborators see.
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -84,6 +85,10 @@ describe("ticket access: SQL and JS agree", { timeout: 120_000 }, () => {
         { subject: "HR assigned to Nia", teamId: hr.id, assigneeId: nia.id, requesterId: pat.id },
         { subject: "HR shared with Nob", teamId: hr.id, requesterId: pat.id },
         { subject: "Network shared with Hal", teamId: network.id, requesterId: ada.id },
+        { subject: "Secret HR", teamId: hr.id, requesterId: pat.id, confidential: true },
+        { subject: "Secret HR for Hal", teamId: hr.id, assigneeId: hal.id, requesterId: pat.id, confidential: true },
+        { subject: "Secret network shared with Nob", teamId: network.id, requesterId: pat.id, confidential: true },
+        { subject: "Secret no team", teamId: null, requesterId: pat.id, confidential: true },
       ])
       .returning();
     for (const row of rows) subject[row.id] = row.subject;
@@ -91,6 +96,7 @@ describe("ticket access: SQL and JS agree", { timeout: 120_000 }, () => {
     await db.insert(ticketCollaborators).values([
       { ticketId: byName("HR shared with Nob"), userId: nob.id, addedBy: hal.id },
       { ticketId: byName("Network shared with Hal"), userId: hal.id, addedBy: nia.id },
+      { ticketId: byName("Secret network shared with Nob"), userId: nob.id, addedBy: ada.id },
     ]);
   }, 120_000);
 
@@ -112,6 +118,7 @@ describe("ticket access: SQL and JS agree", { timeout: 120_000 }, () => {
       .filter((t) =>
         access.canSeeTicket(a, {
           teamId: t.teamId,
+          confidential: t.confidential,
           assigneeId: t.assigneeId,
           requesterId: t.requesterId,
           collaboratorIds: collaborators.filter((c) => c.ticketId === t.id).map((c) => c.userId),
@@ -132,6 +139,10 @@ describe("ticket access: SQL and JS agree", { timeout: 120_000 }, () => {
     "Network ticket",
     "No team ticket",
     "Old desk ticket",
+    "Secret HR",
+    "Secret HR for Hal",
+    "Secret network shared with Nob",
+    "Secret no team",
   ];
 
   const expected: Record<string, string[]> = {
@@ -139,17 +150,18 @@ describe("ticket access: SQL and JS agree", { timeout: 120_000 }, () => {
     system: everything,
     ai: everything,
     workflow: everything,
-    // A parent-team member sees the whole subtree.
+    // A parent-team member sees the whole subtree, but not its confidential tickets.
     ivy: ["IT ticket", "Infra ticket", "Network shared with Hal", "Network ticket"],
     ian: ["Infra ticket", "Network shared with Hal", "Network ticket"],
     // A sub-team member doesn't see up the tree; an assignee sees outside their team.
     nia: ["HR assigned to Nia", "Network shared with Hal", "Network ticket"],
     // Archived sub-teams still count; a collaborator sees outside their team.
-    hal: ["HR assigned to Nia", "HR shared with Nob", "HR ticket", "Network shared with Hal", "Old desk ticket"],
-    // In no team: only what's shared with them.
-    nob: ["HR shared with Nob"],
-    // A requester: only their own tickets.
-    pat: everything.filter((s) => s !== "Network shared with Hal"),
+    // A confidential ticket in their own department only as its assignee.
+    hal: ["HR assigned to Nia", "HR shared with Nob", "HR ticket", "Network shared with Hal", "Old desk ticket", "Secret HR for Hal"],
+    // In no team: only what's shared with them, confidential or not.
+    nob: ["HR shared with Nob", "Secret network shared with Nob"],
+    // A requester: only their own tickets, and never a confidential one.
+    pat: everything.filter((s) => s !== "Network shared with Hal" && !s.startsWith("Secret")),
     wallboard: [],
     apiKey: [],
   };
@@ -169,6 +181,18 @@ describe("ticket access: SQL and JS agree", { timeout: 120_000 }, () => {
     await expect(access.assertTicketVisible(people.nia, network)).resolves.toBeUndefined();
     await expect(access.assertTicketVisible(people.nob, shared)).resolves.toBeUndefined();
     await expect(access.assertTicketVisible(people.wallboard, shared)).rejects.toBeInstanceOf(NotFound);
+  });
+
+  it("treats a ticket as confidential when the flag is left out (fails closed)", async () => {
+    const a = await access.loadTicketAccess(people.hal);
+    const hr = (await db.select().from(teams)).find((t) => t.name === "HR")!;
+    expect(access.canSeeTicket(a, { teamId: hr.id, confidential: false, assigneeId: null, collaboratorIds: [] })).toBe(true);
+    expect(access.canSeeTicket(a, { teamId: hr.id, assigneeId: null, collaboratorIds: [] })).toBe(false);
+    // assertTicketVisible reads the flag itself when it isn't passed.
+    const plain = (await db.select().from(tickets)).find((t) => t.subject === "HR ticket")!;
+    const secret = (await db.select().from(tickets)).find((t) => t.subject === "Secret HR")!;
+    await expect(access.assertTicketVisible(people.hal, { id: plain.id, teamId: plain.teamId, assigneeId: null })).resolves.toBeUndefined();
+    await expect(access.assertTicketVisible(people.hal, { id: secret.id, teamId: secret.teamId, assigneeId: null })).rejects.toBeInstanceOf(NotFound);
   });
 
   it("follows the tree when a team moves", async () => {

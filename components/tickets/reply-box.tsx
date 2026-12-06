@@ -39,6 +39,7 @@ export function ReplyBox({
   draft,
   aiConnected,
   uploadMode,
+  notesOnly = false,
 }: {
   number: number;
   requesterName: string;
@@ -46,8 +47,10 @@ export function ReplyBox({
   aiConnected: boolean;
   /** Where files go on this install; "none" hides the picture and attach buttons. */
   uploadMode: UploadMode;
+  /** Runbook task tickets: internal notes only, never an email to anyone. */
+  notesOnly?: boolean;
 }) {
-  const [mode, setMode] = useState<ComposeMode>("reply");
+  const [mode, setMode] = useState<ComposeMode>(notesOnly ? "note" : "reply");
   const [value, setValue] = useState<RichReplyValue>(EMPTY);
   const [usingDraft, setUsingDraft] = useState(Boolean(draft));
   const [nextStatus, setNextStatus] = useState<SendInput["status"]>("");
@@ -63,12 +66,12 @@ export function ReplyBox({
   useEffect(() => {
     const onCompose = (event: Event) => {
       const wanted = (event as CustomEvent<{ mode: ComposeMode }>).detail.mode;
-      setMode(wanted);
+      setMode(notesOnly ? "note" : wanted);
       editor.current?.focus();
     };
     window.addEventListener(COMPOSE_EVENT, onCompose);
     return () => window.removeEventListener(COMPOSE_EVENT, onCompose);
-  }, []);
+  }, [notesOnly]);
 
   const hasContent = Boolean(value.bodyText.trim() || value.attachmentIds.length || /<img\s/i.test(value.bodyHtml));
   const tooBig = value.totalBytes > MAX_MESSAGE_BYTES;
@@ -155,17 +158,25 @@ export function ReplyBox({
         }}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div role="group" aria-label="Message type" className="flex w-full rounded-lg bg-secondary p-0.5 sm:w-auto">
-            <button type="button" aria-pressed={!note} className={segment(!note)} onClick={() => setMode("reply")}>
-              Reply
-              <kbd className="hidden font-mono text-[0.68rem] text-muted-foreground sm:inline">R</kbd>
-            </button>
-            <button type="button" aria-pressed={note} className={segment(note)} onClick={() => setMode("note")}>
+          {notesOnly ? (
+            <p className="flex items-center gap-1.5 text-[0.82rem] font-medium">
               <Lock aria-hidden className="size-3.5" />
               Internal note
-              <kbd className="hidden font-mono text-[0.68rem] text-muted-foreground sm:inline">N</kbd>
-            </button>
-          </div>
+              <span className="font-normal text-muted-foreground">· Runbook tasks take notes only. Nothing here is emailed.</span>
+            </p>
+          ) : (
+            <div role="group" aria-label="Message type" className="flex w-full rounded-lg bg-secondary p-0.5 sm:w-auto">
+              <button type="button" aria-pressed={!note} className={segment(!note)} onClick={() => setMode("reply")}>
+                Reply
+                <kbd className="hidden font-mono text-[0.68rem] text-muted-foreground sm:inline">R</kbd>
+              </button>
+              <button type="button" aria-pressed={note} className={segment(note)} onClick={() => setMode("note")}>
+                <Lock aria-hidden className="size-3.5" />
+                Internal note
+                <kbd className="hidden font-mono text-[0.68rem] text-muted-foreground sm:inline">N</kbd>
+              </button>
+            </div>
+          )}
           {usingDraft && !note && (
             <p className="flex items-center gap-1.5 text-[0.78rem] text-muted-foreground">
               <AiBadge />

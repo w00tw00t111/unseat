@@ -41,6 +41,20 @@ export const TICKET_EVENT_TYPES = [
   "reopened",
   "collaborator_added",
   "collaborator_removed",
+  // HR Runbooks (v1.2)
+  "runbook_started",
+  "runbook_completed",
+  "runbook_cancelled",
+  "runbook_anchor_changed",
+  "task_unblocked",
+  "task_overdue",
+  "task_link_sent",
+  "task_link_used",
+  "approval_requested",
+  "approval_decided",
+  // Ticket links (parent_of now; merge, split and clone in v1.3)
+  "link_added",
+  "link_removed",
 ] as const;
 
 export const ADMIN_EVENT_ENTITIES = [
@@ -56,6 +70,8 @@ export const ADMIN_EVENT_ENTITIES = [
   "wallboard",
   "view",
   "team",
+  "runbook_template",
+  "runbook_intake_link",
 ] as const;
 
 export const TEAM_ROLES = ["member", "lead"] as const;
@@ -78,7 +94,7 @@ export const AI_RUN_STATUSES = ["ok", "error", "skipped"] as const;
 
 export const ACTION_PROPOSERS = ["ai", "agent"] as const;
 export const ACTION_STATUSES = ["proposed", "approved", "rejected", "executed", "failed"] as const;
-export const ACTION_TYPES = ["send_kb_article"] as const;
+export const ACTION_TYPES = ["send_kb_article", "approval"] as const;
 
 export const WORKFLOW_TRIGGERS = [
   "ticket.created",
@@ -87,6 +103,12 @@ export const WORKFLOW_TRIGGERS = [
   "reply.received",
   "sla.warning",
   "sla.breached",
+  "runbook.started",
+  "runbook.task_completed",
+  "runbook.task_overdue",
+  "runbook.ready",
+  "runbook.at_risk",
+  "runbook.completed",
 ] as const;
 
 export const JOB_STATUSES = ["pending", "running", "done", "failed"] as const;
@@ -97,8 +119,25 @@ export const NOTIFICATION_TYPES = [
   "sla_warning",
   "sla_breached",
   "collaborator_added",
+  "runbook_task",
+  "runbook_task_overdue",
+  "runbook_at_risk",
 ] as const;
 
 // Saved reports and dashboards: private to their creator, or shared with everyone by an admin.
 export const ITEM_VISIBILITIES = ["private", "shared"] as const;
 export const DASHBOARD_TILE_SIZES = ["third", "half", "full"] as const;
+
+// How a ticket came to exist. Filterable and reportable (Rule 7).
+export const TICKET_ORIGINS = ["email", "agent", "api", "split", "clone", "runbook", "intake_form"] as const;
+
+// Typed relationships between two tickets (ticket_links.type). A code
+// constant, so adding a type is not a migration. parent_of links a runbook
+// to its tasks; the rest arrive with merge, split and clone (v1.3).
+export const TICKET_LINK_TYPES = ["parent_of", "merged_into", "split_from", "cloned_from", "duplicate_of", "related"] as const;
+
+// HR Runbooks (v1.2).
+export const RUNBOOK_KINDS = ["onboarding", "offboarding"] as const;
+export const RUNBOOK_STATES = ["requested", "active", "complete", "cancelled"] as const;
+export const RUNBOOK_OWNER_KINDS = ["department", "agent", "stakeholder"] as const;
+export const RUNBOOK_STAKEHOLDER_ROLES = ["hr", "manager", "facilities", "finance"] as const;

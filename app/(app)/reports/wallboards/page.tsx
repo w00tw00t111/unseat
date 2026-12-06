@@ -8,6 +8,7 @@ import { requireAdmin } from "@/lib/auth/session";
 import { chainOptions } from "@/lib/reports/sql";
 import * as reports from "@/lib/services/reports";
 import * as wallboards from "@/lib/services/wallboards";
+import { BUILTIN_FIELDS } from "@/lib/workflows/conditions";
 
 export const metadata: Metadata = { title: "Wallboards" };
 
@@ -27,7 +28,13 @@ export default async function WallboardsPage() {
   return (
     <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
       <ReportsNav isAdmin />
-      <WallboardsManager boards={boards} options={{ fields: fields.filter((f) => !f.archived).map((f) => ({ ...f, options: chainOptions(f, fields) })), assignees, categories, teams }} />
+      <WallboardsManager boards={boards} options={{
+          fields: fields.filter((f) => !f.archived).map((f) => ({ ...f, options: chainOptions(f, fields) })),
+          assignees,
+          categories,
+          teams,
+          origins: BUILTIN_FIELDS.find((f) => f.field === "created_via")?.options ?? [],
+        }} />
     </div>
   );
 }

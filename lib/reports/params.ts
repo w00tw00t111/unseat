@@ -17,7 +17,10 @@ export const RANGE_PRESETS = [
 export type RangePreset = (typeof RANGE_PRESETS)[number]["value"] | "custom";
 
 /** Built-in filters that take one value from the URL. */
-const LIST_FILTERS = ["status", "priority", "category", "channel", "team"] as const;
+const LIST_FILTERS = ["status", "priority", "category", "channel", "team", "runbookKind", "runbookState", "createdVia"] as const;
+// Yes/no filters in the URL: ?confidential=yes. "Is runbook task" also takes "any" (tasks and other tickets).
+const YES_NO: Record<string, boolean> = { yes: true, no: false };
+const DUE_VALUES = ["overdue", "set", "none"] as const;
 // The same "cf.<key>" names as the inbox filters.
 const CUSTOM_PREFIX = "cf.";
 
@@ -95,6 +98,13 @@ export function parseFieldFilters(params: SearchParams): FieldFilters {
   if (assignee.length) filters.assigneeId = assignee;
   const tag = one(params.tag);
   if (tag) filters.tag = tag;
+  const task = one(params.task);
+  if (task === "any") filters.isRunbookTask = "any";
+  else if (task && task in YES_NO) filters.isRunbookTask = YES_NO[task];
+  const confidential = one(params.confidential);
+  if (confidential && confidential in YES_NO) filters.confidential = YES_NO[confidential];
+  const due = one(params.due);
+  if (DUE_VALUES.includes(due as (typeof DUE_VALUES)[number])) filters.due = due as (typeof DUE_VALUES)[number];
   const custom: Record<string, string | string[]> = {};
   for (const [key, value] of Object.entries(params)) {
     if (!key.startsWith(CUSTOM_PREFIX)) continue;
@@ -110,6 +120,9 @@ export function appendFieldFilters(q: URLSearchParams, f: FieldFilters): void {
   for (const key of LIST_FILTERS) for (const v of (f[key] as string[] | undefined) ?? []) q.append(key, v);
   for (const v of f.assigneeId ?? []) q.append("assignee", v);
   if (f.tag) q.set("tag", f.tag);
+  if (f.isRunbookTask !== undefined) q.set("task", f.isRunbookTask === "any" ? "any" : f.isRunbookTask ? "yes" : "no");
+  if (f.confidential !== undefined) q.set("confidential", f.confidential ? "yes" : "no");
+  if (f.due) q.set("due", f.due);
   for (const [key, value] of Object.entries(f.custom ?? {})) {
     for (const v of Array.isArray(value) ? value : [value]) q.append(`${CUSTOM_PREFIX}${key}`, String(v));
   }
@@ -132,5 +145,8 @@ export function reportQuery(p: ReportParams, extra: Record<string, string> = {})
 
 /** True when any field filter (not the date range) is set. */
 export function hasFieldFilters(f: ReportFilters): boolean {
-  return Boolean(f.status || f.priority || f.category || f.channel || f.team || f.assigneeId || f.tag || f.custom);
+  return Boolean(
+    f.status || f.priority || f.category || f.channel || f.team || f.assigneeId || f.tag || f.custom ||
+      f.isRunbookTask !== undefined || f.runbookKind || f.runbookState || f.createdVia || f.confidential !== undefined || f.due,
+  );
 }

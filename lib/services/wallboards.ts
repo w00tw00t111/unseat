@@ -20,6 +20,7 @@ import { getDb, type Db } from "@/lib/db/client";
 import { rateLimits, tickets, users, wallboards } from "@/lib/db/schema";
 import { CHANNELS, TICKET_PRIORITIES } from "@/lib/db/schema/enums";
 import { Forbidden, NotFound, ValidationFailed } from "@/lib/errors";
+import { FieldFiltersInput } from "@/lib/reports/definition";
 import { agentPublicReply, fieldFilters, IS_DONE, IS_OPEN, ticketScope, type FieldFilters, type ReportField } from "@/lib/reports/sql";
 import { dayIn, isTimeZone, startOfDay } from "@/lib/reports/time";
 import { getSetting, writeAdminEvent } from "@/lib/settings";
@@ -71,6 +72,14 @@ export const WallboardFiltersInput = z
     team: z.array(z.string().uuid()).max(50).optional(),
     tag: z.string().max(50).optional(),
     custom: z.record(z.string().max(64), CustomFilterValue).optional(),
+    // HR Runbooks (Rule 7), the same choices as the report filters. Runbook
+    // task tickets stay off a board unless "Is runbook task" asks for them.
+    isRunbookTask: FieldFiltersInput.shape.isRunbookTask,
+    runbookKind: FieldFiltersInput.shape.runbookKind,
+    runbookState: FieldFiltersInput.shape.runbookState,
+    createdVia: FieldFiltersInput.shape.createdVia,
+    confidential: FieldFiltersInput.shape.confidential,
+    due: FieldFiltersInput.shape.due,
   })
   .strict();
 

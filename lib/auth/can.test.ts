@@ -176,3 +176,24 @@ describe("can(): the wallboard actor", () => {
     expect(() => assertCan(board, "reports.read")).toThrow(Forbidden);
   });
 });
+
+describe("can(): HR runbooks", () => {
+  const key: Actor = { type: "api_key", id: "k1", role: null, scopes: ["tickets:read", "tickets:write", "kb:read", "reports:read"] };
+  const mcp: Actor = { ...key, type: "mcp", id: "t1" };
+  const rows = [
+    // action, admin, agent, requester, ai, workflow, api key, mcp
+    ["runbook.start", true, true, false, false, false, false, false],
+    ["runbook.update", true, true, false, false, false, false, false],
+    ["runbook_template.manage", true, false, false, false, false, false, false],
+    ["runbook_intake.manage", true, false, false, false, false, false, false],
+  ] as const;
+
+  for (const [action, ...expected] of rows) {
+    it(`${action}: ${["admin", "agent", "requester", "ai", "workflow", "api key", "mcp"].filter((_, i) => expected[i]).join(", ") || "nobody"}`, () => {
+      const actors = [admin, agent, requester, aiActor(), workflowActor("wf-1"), key, mcp];
+      expect(actors.map((a) => can(a, action, { requesterId: "u-req" }))).toEqual(expected);
+      expect(can(systemActor(), action)).toBe(true);
+      expect(can(wallboardActor("wb-1"), action)).toBe(false);
+    });
+  }
+});

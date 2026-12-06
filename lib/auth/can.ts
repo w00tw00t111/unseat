@@ -32,6 +32,10 @@ export const ACTIONS = [
   "workflows.manage",
   "sla.manage",
   "actions.approve", // approve a proposed privileged action (Rule 8)
+  "runbook.start", // start an onboarding or offboarding runbook (or a requested one)
+  "runbook.update", // change a runbook's key date, cancel it
+  "runbook_template.manage", // create, edit, archive runbook templates (admins)
+  "runbook_intake.manage", // create and revoke HR intake form links (admins)
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -62,6 +66,8 @@ const AGENT_ACTIONS: ReadonlySet<Action> = new Set<Action>([
   "reports.read",
   "wallboard.read",
   "actions.approve",
+  "runbook.start",
+  "runbook.update",
 ]);
 
 // Rule 8: AI never runs privileged actions. It may set ticket fields, write

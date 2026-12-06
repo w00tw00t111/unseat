@@ -2,11 +2,13 @@
 // Header (subject, chips, AI summary), the timeline with the reply box under
 // it, and the fields on the right (below the timeline on phones).
 
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Hourglass, ListChecks } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
+import { ApprovalCard } from "@/components/runbooks/approval-card";
+import { RunbookPanel, dueLabel } from "@/components/runbooks/runbook-panel";
 import { AiBadge, Chip, PriorityChip, StatusChip } from "@/components/tickets/chips";
 import { fullDate } from "@/components/tickets/format";
 import { ReplyBox } from "@/components/tickets/reply-box";
@@ -16,12 +18,14 @@ import { TicketShortcuts } from "@/components/tickets/shortcuts";
 import { ThreadSummary } from "@/components/tickets/thread-summary";
 import { TicketSidebar, type SidebarField } from "@/components/tickets/ticket-sidebar";
 import { Timeline } from "@/components/tickets/timeline";
+import { can } from "@/lib/auth/can";
 import { requireStaff } from "@/lib/auth/session";
 import { NotFound } from "@/lib/errors";
 import { formatFieldValue } from "@/lib/fields/schema";
 import * as ai from "@/lib/services/ai";
 import * as attachments from "@/lib/services/attachments";
 import * as collaborators from "@/lib/services/collaborators";
+import * as runbooks from "@/lib/services/runbooks";
 import * as teams from "@/lib/services/teams";
 import * as ticketTeams from "@/lib/services/ticket-teams";
 import * as tickets from "@/lib/services/tickets";
@@ -53,7 +57,7 @@ export default async function TicketPage({ params }: PageProps<"/tickets/[number
     if (err instanceof NotFound) notFound();
     throw err;
   }
-  const [items, defs, assignees, org, aiStatus, departments, keepsAccess, people] = await Promise.all([
+  const [items, defs, assignees, org, aiStatus, departments, keepsAccess, people, runbook] = await Promise.all([
     tickets.timeline(actor, { number }),
     tickets.activeTicketFields(),
     // The ticket department's members first.
@@ -64,7 +68,10 @@ export default async function TicketPage({ params }: PageProps<"/tickets/[number
     // Which departments the agent could move it to and still see it (the move warning).
     ticketTeams.teamsKeepingAccess(actor, { number }),
     collaborators.listCollaborators(actor, { number }),
+    // A runbook ticket shows its Runbook panel; a task shows which runbook it belongs to.
+    runbooks.contextFor(actor, { number }),
   ]);
+  const task = runbook?.role === "task" ? runbook : null;
   const timeZone = org.timezone;
 
   const fields: SidebarField[] = defs.map((d) => ({
@@ -82,6 +89,11 @@ export default async function TicketPage({ params }: PageProps<"/tickets/[number
     .map((f) => ({ field: f, text: formatFieldValue(f, ticket.custom[f.key]) }))
     .filter((c) => c.text);
   const resolved = ticket.status === "resolved" || ticket.status === "closed";
+  // A running runbook resolves itself when its last task is done, and a
+  // request is started or cancelled: neither is resolved by hand.
+  const resolvesItself = runbook?.role === "runbook" && (runbook.runbook.state === "active" || runbook.runbook.state === "requested");
+  // An open approval task closes through Approve or Reject (the card below), not Resolve.
+  const handResolve = !resolvesItself && !(task?.isApproval && !resolved);
 
   return (
     <div className="mx-auto w-full max-w-6xl px-4 py-5 sm:px-6 sm:py-6">
@@ -95,6 +107,20 @@ export default async function TicketPage({ params }: PageProps<"/tickets/[number
 
       <header className="mt-2 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
+          {task && (
+            <p className="mb-1 flex items-center gap-1.5 text-[0.82rem] text-muted-foreground">
+              <ListChecks aria-hidden className="size-3.5" />
+              Task of{" "}
+              <Link
+                href={`/tickets/${task.runbookNumber}`}
+                className="font-medium text-link underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
+              >
+                runbook #{task.runbookNumber}
+              </Link>
+              <span aria-hidden>·</span>
+              {task.kind === "onboarding" ? "Onboarding" : "Offboarding"} {task.personName}
+            </p>
+          )}
           <p className="font-mono text-[0.78rem] text-muted-foreground">
             #{ticket.number} · opened {fullDate(ticket.createdAt, timeZone)}
           </p>
@@ -102,6 +128,17 @@ export default async function TicketPage({ params }: PageProps<"/tickets/[number
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
             <StatusChip status={ticket.status} />
             <PriorityChip priority={ticket.priority} />
+            {task?.blocked && (
+              <Chip className="text-muted-foreground">
+                <Hourglass aria-hidden className="size-3" />
+                Waiting on other tasks
+              </Chip>
+            )}
+            {task?.dueAt && (
+              <Chip className={task.overdue ? "border-destructive/40 text-destructive" : undefined} title={fullDate(task.dueAt, timeZone)}>
+                {task.overdue ? "Overdue, was due" : "Due"} {dueLabel(task.dueAt, timeZone)}
+              </Chip>
+            )}
             <SlaChip sla={ticket.sla} timeZone={timeZone} policyName={ticket.slaPolicyName} />
             {ticket.resolvedBy === "ai" && <AiBadge label="AI resolved" />}
             {ticket.category && <Chip>{ticket.category}</Chip>}
@@ -115,10 +152,14 @@ export default async function TicketPage({ params }: PageProps<"/tickets/[number
             ))}
           </div>
         </div>
-        <ResolveButton number={ticket.number} resolved={resolved} />
+        {handResolve && <ResolveButton number={ticket.number} resolved={resolved} />}
       </header>
 
       <ThreadSummary number={ticket.number} stored={ticket.summary} aiConnected={aiStatus.connected} />
+
+      {task?.isApproval && <ApprovalCard number={ticket.number} />}
+
+      {runbook?.role === "runbook" && <RunbookPanel runbook={runbook.runbook} timeZone={timeZone} canChange={can(actor, "runbook.update")} />}
 
       <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="min-w-0">
@@ -130,10 +171,11 @@ export default async function TicketPage({ params }: PageProps<"/tickets/[number
               draft={ticket.draft}
               aiConnected={aiStatus.connected}
               uploadMode={attachments.uploadMode()}
+              notesOnly={Boolean(task)}
             />
           </div>
           <div className="mt-3 hidden sm:block">
-            <TicketShortcuts number={ticket.number} resolved={resolved} />
+            <TicketShortcuts number={ticket.number} resolved={resolved} notesOnly={Boolean(task)} canResolve={handResolve} />
           </div>
         </div>
         <div className="lg:sticky lg:top-6 lg:self-start">

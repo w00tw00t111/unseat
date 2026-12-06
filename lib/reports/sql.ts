@@ -11,6 +11,8 @@ import { tickets } from "@/lib/db/schema";
 import { DONE_STATUSES, OPEN_STATUSES } from "@/lib/reports/metrics";
 import { ValidationFailed } from "@/lib/errors";
 import { OTHER_GROUP } from "@/lib/reports/groups";
+import { BUILT_IN_GROUP_LABELS } from "@/lib/reports/group-options";
+import { BUILTIN_FIELDS } from "@/lib/workflows/conditions";
 
 /** A custom field as the reports see it. */
 export type ReportField = {
@@ -54,6 +56,20 @@ export type FieldFilters = {
   team?: string[];
   tag?: string;
   custom?: Record<string, string | string[] | number | boolean>;
+  /**
+   * Runbook task tickets: left out unless asked for. true = only tasks, "any"
+   * = tasks and everything else. Tasks are a runbook's internal steps, not
+   * requests, so by default they don't count as tickets.
+   */
+  isRunbookTask?: boolean | "any";
+  /** The kind or state of the runbook a ticket belongs to (its runbook ticket or one of its tasks). */
+  runbookKind?: string[];
+  runbookState?: string[];
+  /** How the ticket came to exist (email, agent, runbook, intake form...). */
+  createdVia?: string[];
+  confidential?: boolean;
+  /** A task's own due time: past due and still open, set at all, or not set. */
+  due?: "overdue" | "set" | "none";
 };
 
 /** A Postgres text[] built from parameters (drizzle would spread a JS array). */
@@ -73,6 +89,16 @@ export const inRange = (r: Range, column: SQL) => sql`(${column} >= ${r.from}::t
 /** Ticket statuses, on tickets aliased "t". */
 export const IS_OPEN = sql`t.status = any(${textArray(OPEN_STATUSES)})`;
 export const IS_DONE = sql`t.status = any(${textArray(DONE_STATUSES)})`;
+
+/** A runbook task ticket (not the runbook ticket itself), on tickets aliased "t". */
+export const IS_RUNBOOK_TASK = sql`(t.runbook_id is not null and t.task_key is not null)`;
+export const NOT_RUNBOOK_TASK = sql`not ${IS_RUNBOOK_TASK}`;
+
+/** A task past its due time and not done yet, on tickets aliased "t". */
+export const IS_OVERDUE = sql`(t.due_at < now() and not ${IS_DONE})`;
+
+/** A column of the runbook the ticket aliased "t" belongs to (empty for other tickets). */
+const runbookColumn = (column: "kind" | "state") => sql`(select rk.${sql.raw(column)} from runbooks rk where rk.id = t.runbook_id)`;
 
 /** A public reply written by a person (not the AI) on the ticket with this id. */
 export const agentPublicReply = (ticketId: SQL) => sql`exists (
@@ -96,6 +122,16 @@ export function ticketScope(actor: Actor): SQL {
  */
 export function fieldFilters(f: FieldFilters, fields: ReportField[]): SQL {
   const parts: SQL[] = [sql`true`];
+  // A runbook's task tickets are its internal steps; the runbook ticket itself is the request and still counts.
+  if (f.isRunbookTask === true) parts.push(IS_RUNBOOK_TASK);
+  else if (f.isRunbookTask !== "any") parts.push(NOT_RUNBOOK_TASK);
+  if (f.runbookKind?.length) parts.push(sql`${runbookColumn("kind")} = any(${textArray(f.runbookKind)})`);
+  if (f.runbookState?.length) parts.push(sql`${runbookColumn("state")} = any(${textArray(f.runbookState)})`);
+  if (f.createdVia?.length) parts.push(sql`t.created_via = any(${textArray(f.createdVia)})`);
+  if (f.confidential !== undefined) parts.push(sql`t.confidential = ${f.confidential}`);
+  if (f.due === "overdue") parts.push(IS_OVERDUE);
+  else if (f.due === "set") parts.push(sql`t.due_at is not null`);
+  else if (f.due === "none") parts.push(sql`t.due_at is null`);
   if (f.status?.length) parts.push(sql`t.status = any(${textArray(f.status)})`);
   if (f.priority?.length) parts.push(sql`t.priority = any(${textArray(f.priority)})`);
   if (f.category?.length) parts.push(sql`t.category = any(${textArray(f.category)})`);
@@ -134,18 +170,11 @@ export function fieldFilters(f: FieldFilters, fields: ReportField[]): SQL {
 // Grouping
 // ---------------------------------------------------------------------------
 
-/** Built-in fields the reports can group by; custom fields are "custom.<key>". */
-export const BUILT_IN_GROUPS = ["status", "priority", "category", "assignee", "team", "channel", "tag"] as const;
+/** Built-in fields the reports can group by (custom fields are "custom.<key>"), and their labels. */
+export { BUILT_IN_GROUPS, BUILT_IN_GROUP_LABELS } from "@/lib/reports/group-options";
 
-export const BUILT_IN_GROUP_LABELS: Record<(typeof BUILT_IN_GROUPS)[number], string> = {
-  status: "Status",
-  priority: "Priority",
-  category: "Category",
-  assignee: "Assignee",
-  team: "Department",
-  channel: "Channel",
-  tag: "Tag",
-};
+/** "Created via" labels, the same ones the inbox filters and workflow conditions show. */
+const CREATED_VIA_OPTIONS = BUILTIN_FIELDS.find((f) => f.field === "created_via")?.options ?? [];
 
 /** Custom field types that make no sense as groups (every value is unique prose). */
 const UNGROUPABLE_TYPES = new Set(["paragraph"]);
@@ -170,8 +199,11 @@ export type GroupSpec = {
   note?: string;
 };
 
-/** The SQL and labels for grouping tickets by any field (Rule 7). */
-export function groupSpec(groupBy: string, fields: ReportField[]): GroupSpec {
+/**
+ * The SQL and labels for grouping tickets by any field (Rule 7). The time
+ * zone decides which month a due time falls in.
+ */
+export function groupSpec(groupBy: string, fields: ReportField[], timeZone = "UTC"): GroupSpec {
   if (groupBy === "none") return { source: sql`(select null::text) grp(g)`, label: "All tickets", labelling: { kind: "none" } };
   if (groupBy === "tag") {
     return {
@@ -205,6 +237,25 @@ export function groupSpec(groupBy: string, fields: ReportField[]): GroupSpec {
       source: sql`(select ${column}::text) grp(g)`,
       label: BUILT_IN_GROUP_LABELS[groupBy],
       labelling: groupBy === "category" ? { kind: "raw" } : { kind: "title" },
+    };
+  }
+  if (groupBy === "runbook_kind" || groupBy === "runbook_state") {
+    const column = runbookColumn(groupBy === "runbook_kind" ? "kind" : "state");
+    return { source: sql`(select ${column}::text) grp(g)`, label: BUILT_IN_GROUP_LABELS[groupBy], labelling: { kind: "title" } };
+  }
+  if (groupBy === "created_via") {
+    return { source: sql`(select t.created_via::text) grp(g)`, label: BUILT_IN_GROUP_LABELS.created_via, labelling: { kind: "options", options: CREATED_VIA_OPTIONS } };
+  }
+  if (groupBy === "confidential" || groupBy === "is_runbook_task") {
+    const value = groupBy === "confidential" ? sql`t.confidential` : IS_RUNBOOK_TASK;
+    return { source: sql`(select (${value})::text) grp(g)`, label: BUILT_IN_GROUP_LABELS[groupBy], labelling: { kind: "checkbox" } };
+  }
+  if (groupBy === "due") {
+    // By the month the task is due in, in the organisation's time zone; no due time counts as "(none)".
+    return {
+      source: sql`(select to_char(t.due_at at time zone ${timeZone}, 'YYYY-MM')) grp(g)`,
+      label: BUILT_IN_GROUP_LABELS.due,
+      labelling: { kind: "month" },
     };
   }
   if (groupBy.startsWith("custom.")) {

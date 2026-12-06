@@ -39,3 +39,24 @@ export function decodeCursor(value: string): TicketCursor | null {
 export function escapeLike(term: string): string {
   return term.replace(/[\\%_]/g, (char) => "\\" + char);
 }
+
+/**
+ * Runbook task tickets stay out of ticket lists and view counts unless the
+ * filter asks about them: a runbook has a task per step, and they'd bury
+ * everything else. Mentioning `is_runbook_task` anywhere (true or false)
+ * turns the default off; otherwise "not a task" is added to the filter.
+ * Type-only import: this file stays free of runtime dependencies.
+ */
+export function taskTicketsDefault(conditions: import("@/lib/workflows/conditions").Conditions | null): import("@/lib/workflows/conditions").Conditions {
+  const hide = { field: "is_runbook_task", op: "eq" as const, value: false };
+  if (!conditions) return { all: [hide] };
+  if (mentionsField(conditions, "is_runbook_task")) return conditions;
+  return { all: [hide, conditions] };
+}
+
+function mentionsField(node: unknown, field: string): boolean {
+  if (!node || typeof node !== "object") return false;
+  if ("field" in node && (node as { field: unknown }).field === field) return true;
+  const children = "all" in node ? (node as { all: unknown }).all : "any" in node ? (node as { any: unknown }).any : null;
+  return Array.isArray(children) && children.some((c) => mentionsField(c, field));
+}

@@ -6,11 +6,11 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { aiActor, systemActor, userActor, type Actor } from "@/lib/auth/actor";
 import { closeDb, type Db } from "@/lib/db/client";
-import { adminEvents, fieldDefinitions, teamMembers, teams, tickets, ticketViewPrefs, ticketViews, users } from "@/lib/db/schema";
+import { adminEvents, fieldDefinitions, runbooks, teamMembers, teams, tickets, ticketViewPrefs, ticketViews, users } from "@/lib/db/schema";
 import { Conflict, Forbidden, NotFound, ValidationFailed } from "@/lib/errors";
 import { createTempDatabase } from "@/test/temp-database";
 
@@ -28,6 +28,7 @@ describe("views service", { timeout: 300_000 }, () => {
   let leo: Actor;
   let ada: Actor; // an admin
   let requesterId: string;
+  let leoId: string;
 
   /** Ticket ids a view (or conditions) lists for this person. */
   async function listed(actor: Actor, input: Parameters<typeof svc.ticketFilterForView>[1], now?: Date): Promise<string[]> {
@@ -56,6 +57,7 @@ describe("views service", { timeout: 300_000 }, () => {
     leo = userActor({ id: l.id, role: "agent" });
     ada = userActor({ id: a.id, role: "admin" });
     requesterId = r.id;
+    leoId = l.id;
     // Both agents work the default department, where every ticket below lands.
     await db.insert(teamMembers).values([k, l].map((u) => ({ teamId: DESK, userId: u.id })));
 
@@ -86,13 +88,13 @@ describe("views service", { timeout: 300_000 }, () => {
     await temp?.drop();
   }, 60_000);
 
-  describe("built-in views (migrations 0012 and 0014)", () => {
+  describe("built-in views (migrations 0012, 0014 and 0015)", () => {
     it("are valid conditions, shared with everyone, and list what their names say", async () => {
       const { ConditionsSchema, validateConditions } = await import("@/lib/workflows/conditions");
       const { loadFieldCatalog } = await import("./workflows");
       const catalog = await loadFieldCatalog();
       const rows = await db.select().from(ticketViews).where(sql`${ticketViews.createdBy} is null`).orderBy(ticketViews.position);
-      expect(rows.map((r) => r.name)).toEqual(["All open", "My open tickets", "Unassigned", "Breaching soon", "My departments' unassigned"]);
+      expect(rows.map((r) => r.name)).toEqual(["All open", "My open tickets", "Unassigned", "Breaching soon", "My departments' unassigned", "Runbooks"]);
       for (const row of rows) {
         const parsed = ConditionsSchema.parse(row.conditions);
         expect(validateConditions(parsed, catalog)).toEqual([]);
@@ -105,7 +107,50 @@ describe("views service", { timeout: 300_000 }, () => {
       expect(await listed(kim, { viewId: byName["All open"] })).toEqual(["Kim open", "Leo breaching", "Leo pending", "Unassigned new"]);
       // Kim is in the default department, where every fixture ticket is.
       expect(await listed(kim, { viewId: byName["My departments' unassigned"] })).toEqual(["Unassigned new"]);
+      // No runbooks among the fixtures (the next test adds some).
+      expect(await listed(kim, { viewId: byName["Runbooks"] })).toEqual([]);
       expect((await svc.listViews(kim)).slice(0, 4).map((v) => v.name)).toEqual(["All open", "My open tickets", "Unassigned", "Breaching soon"]);
+    });
+
+    it("Runbooks (0015) lists requested and running runbooks, not finished ones or any task, and keeps a confidential one to who's named on it", async () => {
+      const [view] = await db.select().from(ticketViews).where(and(sql`${ticketViews.createdBy} is null`, eq(ticketViews.name, "Runbooks")));
+      // One runbook ticket per state, plus a confidential running one that Leo runs.
+      const parentStatus = { requested: "new", active: "open", complete: "resolved", cancelled: "closed" } as const;
+      const made: Record<string, string> = {};
+      const states = [["requested", false], ["active", false], ["complete", false], ["cancelled", false], ["active", true]] as const;
+      for (const [state, confidential] of states) {
+        const subject = `RBV ${state}${confidential ? " confidential" : ""}`;
+        const [parent] = await db
+          .insert(tickets)
+          .values({ subject, status: parentStatus[state], requesterId, teamId: DESK, confidential, assigneeId: confidential ? leoId : null, createdVia: "runbook" })
+          .returning();
+        const [rb] = await db.insert(runbooks).values({ ticketId: parent.id, kind: "offboarding", state, subject: { name: subject }, anchorDate: "2027-01-11" }).returning();
+        await db.update(tickets).set({ runbookId: rb.id }).where(eq(tickets.id, parent.id));
+        // Every runbook has an open and a done task, in the same department.
+        await db.insert(tickets).values([
+          { subject: `${subject} task open`, status: "open", requesterId, teamId: DESK, confidential, runbookId: rb.id, taskKey: "open_task", createdVia: "runbook" },
+          { subject: `${subject} task done`, status: "resolved", requesterId, teamId: DESK, confidential, runbookId: rb.id, taskKey: "done_task", createdVia: "runbook" },
+        ]);
+        made[subject] = rb.id;
+      }
+      const count = async (actor: Actor) => (await svc.countViews(actor)).find((c) => c.viewId === view.id)?.count;
+
+      // Kim (same department, not named on the confidential one).
+      expect(await listed(kim, { viewId: view.id })).toEqual(["RBV active", "RBV requested"]);
+      expect(await count(kim)).toBe(2);
+      // Leo runs the confidential one, so he sees it too; an admin sees everything.
+      expect(await listed(leo, { viewId: view.id })).toEqual(["RBV active", "RBV active confidential", "RBV requested"]);
+      expect(await count(leo)).toBe(3);
+      expect(await listed(ada, { viewId: view.id })).toEqual(["RBV active", "RBV active confidential", "RBV requested"]);
+      expect(await count(ada)).toBe(3);
+      // The confidential runbook's tasks are hidden from Kim even when asked for.
+      const kimTasks = await listed(kim, { conditions: { all: [{ field: "is_runbook_task", op: "eq", value: true }] } });
+      expect(kimTasks.filter((s) => s.includes("confidential"))).toEqual([]);
+      expect(kimTasks).toContain("RBV active task open");
+
+      // Clean up so the other tests' lists stay as they were.
+      await db.delete(tickets).where(sql`${tickets.subject} like 'RBV %'`);
+      expect(await db.select().from(runbooks).where(inArray(runbooks.id, Object.values(made)))).toEqual([]);
     });
   });
 
@@ -290,6 +335,26 @@ describe("views service", { timeout: 300_000 }, () => {
       expect(await listed(kim, { conditions: { all: [{ field: "team", op: "in", value: [{ $myTeams: true }] }] } })).not.toContain("HR secret");
       await db.delete(tickets).where(eq(tickets.subject, "HR secret"));
       await svc.deleteView(kim, { id: view.id });
+    });
+
+    it("leaves runbook task tickets out of lists and counts unless the view asks about them", async () => {
+      const [parent] = await db.insert(tickets).values({ subject: "RB onboarding", status: "open", requesterId, teamId: DESK }).returning();
+      const [rb] = await db.insert(runbooks).values({ ticketId: parent.id, kind: "onboarding", state: "active", subject: { name: "Ari New" }, anchorDate: "2026-12-14" }).returning();
+      await db.update(tickets).set({ runbookId: rb.id }).where(eq(tickets.id, parent.id));
+      await db.insert(tickets).values({ subject: "RB task laptop", status: "open", requesterId, teamId: DESK, runbookId: rb.id, taskKey: "laptop" });
+      const plain = await svc.createView(kim, { name: "Open, plain", conditions: { all: [OPEN] } });
+      const tasks = await svc.createView(kim, { name: "Open tasks", conditions: { all: [OPEN, { field: "is_runbook_task", op: "eq", value: true }] } });
+      const count = async (id: string) => (await svc.countViews(kim)).find((c) => c.viewId === id)?.count;
+      // The runbook ticket itself is a normal ticket; its task isn't listed by default.
+      expect(await listed(kim, { viewId: plain.id })).toContain("RB onboarding");
+      expect(await listed(kim, { viewId: plain.id })).not.toContain("RB task laptop");
+      expect(await listed(kim, { conditions: { all: [{ field: "runbook_kind", op: "eq", value: "onboarding" }] } })).toEqual(["RB onboarding"]);
+      expect(await listed(kim, { viewId: tasks.id })).toEqual(["RB task laptop"]);
+      expect(await count(plain.id)).toBe((await listed(kim, { viewId: plain.id })).length);
+      expect(await count(tasks.id)).toBe(1);
+      await svc.deleteView(kim, { id: plain.id });
+      await svc.deleteView(kim, { id: tasks.id });
+      await db.delete(tickets).where(eq(tickets.runbookId, rb.id));
     });
 
     it("stops at 25 views", async () => {

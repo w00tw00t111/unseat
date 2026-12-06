@@ -21,6 +21,12 @@ export const TRIGGER_LABELS: Record<WorkflowTrigger, string> = {
   "reply.received": "The requester replies",
   "sla.warning": "An SLA is about to breach",
   "sla.breached": "An SLA is breached",
+  "runbook.started": "A runbook starts",
+  "runbook.task_completed": "A runbook task is done",
+  "runbook.task_overdue": "A runbook task is overdue",
+  "runbook.ready": "An onboarding is ready for Day 1",
+  "runbook.at_risk": "An onboarding is at risk for Day 1",
+  "runbook.completed": "A runbook is complete",
 };
 
 /** What a run_ai_step action can ask the AI to do. */

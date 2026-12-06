@@ -18,7 +18,7 @@
 // Rule 7: every field works here, built-in or custom ("custom.<key>").
 
 import { z } from "zod";
-import { AI_STATES, CHANNELS, RESOLVED_BY, TICKET_PRIORITIES, TICKET_STATUSES } from "@/lib/db/schema/enums";
+import { AI_STATES, CHANNELS, RESOLVED_BY, RUNBOOK_KINDS, RUNBOOK_STATES, TICKET_ORIGINS, TICKET_PRIORITIES, TICKET_STATUSES } from "@/lib/db/schema/enums";
 import type { SlaStatus } from "./sla-status";
 
 // ---------------------------------------------------------------------------
@@ -213,6 +213,16 @@ export type TeamNode = { id: string; parentId: string | null; label: string; arc
 
 export type FieldCatalog = Record<string, FieldInfo>;
 
+const CREATED_VIA_LABELS: Record<(typeof TICKET_ORIGINS)[number], string> = {
+  email: "Email",
+  agent: "An agent",
+  api: "The API",
+  split: "Split from a ticket",
+  clone: "Cloned from a ticket",
+  runbook: "A runbook",
+  intake_form: "The HR intake form",
+};
+
 function enumOptions(values: readonly string[]): FieldOption[] {
   return values.map((value) => ({ value, label: value.charAt(0).toUpperCase() + value.slice(1).replace(/_/g, " ") }));
 }
@@ -221,9 +231,18 @@ function enumOptions(values: readonly string[]): FieldOption[] {
  * Fields a condition can read but a rule can't watch change: "Last updated"
  * moves with every change, and the SLA status moves with the clock. The
  * workflow engine leaves them out of "what changed", and "changed to" on
- * them is refused.
+ * them is refused. The runbook fields and "Created via" are the same: they
+ * never change on the ticket itself (a runbook's state lives on the runbook,
+ * and runbook.* triggers cover its changes).
  */
-export const WATCH_ONLY_FIELDS: ReadonlySet<string> = new Set(["updated_at", "sla_status"]);
+export const WATCH_ONLY_FIELDS: ReadonlySet<string> = new Set([
+  "updated_at",
+  "sla_status",
+  "runbook_kind",
+  "runbook_state",
+  "is_runbook_task",
+  "created_via",
+]);
 
 /** Every built-in ticket field conditions can use. Keys match loadTicketFacts. */
 export const BUILTIN_FIELDS: readonly FieldInfo[] = [
@@ -260,6 +279,20 @@ export const BUILTIN_FIELDS: readonly FieldInfo[] = [
     ] satisfies { value: SlaStatus; label: string }[],
     custom: false,
   },
+  // HR Runbooks (v1.2). The kind and state come from the runbook the ticket
+  // belongs to (the runbook ticket or one of its tasks); empty otherwise.
+  { field: "runbook_kind", label: "Runbook kind", type: "enum", options: enumOptions(RUNBOOK_KINDS), custom: false },
+  { field: "runbook_state", label: "Runbook state", type: "enum", options: enumOptions(RUNBOOK_STATES), custom: false },
+  { field: "is_runbook_task", label: "Is runbook task", type: "boolean", custom: false },
+  {
+    field: "created_via",
+    label: "Created via",
+    type: "enum",
+    options: TICKET_ORIGINS.map((value) => ({ value, label: CREATED_VIA_LABELS[value] })),
+    custom: false,
+  },
+  { field: "confidential", label: "Confidential", type: "boolean", custom: false },
+  { field: "due_at", label: "Due", type: "date", custom: false },
 ];
 
 /** The parts of a custom field definition the catalog needs. */

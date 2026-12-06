@@ -24,7 +24,14 @@ export type MetricId =
   | "ai_cost"
   | "sla_first_response_compliance"
   | "sla_resolution_compliance"
-  | "sla_breaches";
+  | "sla_breaches"
+  | "runbooks_started"
+  | "runbooks_completed"
+  | "runbook_time_to_ready"
+  | "runbook_day1_readiness"
+  | "runbook_access_removal"
+  | "runbooks_open"
+  | "runbook_tasks_overdue";
 
 export type MetricDefinition = {
   id: MetricId;
@@ -126,6 +133,55 @@ export const METRICS: Record<MetricId, MetricDefinition> = {
     label: "SLA breaches",
     definition: "Count of \"sla_breached\" events in range (first response and resolution, every cycle).",
     rangeAppliesTo: "sla_breached event",
+  },
+
+  // HR Runbooks (v1.2). These count runbooks (one per runbook ticket, so the
+  // runbook ticket's fields filter and group them), except overdue tasks,
+  // which counts task tickets. The SQL is lib/reports/runbook-metrics.ts.
+  runbooks_started: {
+    id: "runbooks_started",
+    label: "Runbooks started",
+    definition: "Runbooks whose started_at is in range (a requested runbook counts once an agent starts it).",
+    rangeAppliesTo: "started_at",
+  },
+  runbooks_completed: {
+    id: "runbooks_completed",
+    label: "Runbooks completed",
+    definition: "Runbooks in state complete whose completed_at (every task resolved or closed) is in range. Cancelled runbooks don't count.",
+    rangeAppliesTo: "completed_at",
+  },
+  runbook_time_to_ready: {
+    id: "runbook_time_to_ready",
+    label: "Time to ready",
+    definition:
+      "For onboarding runbooks started in range and not cancelled: the time from started_at to the last Day-1-blocking task (in the template version the runbook started with) being resolved. Runbooks with an open Day-1-blocking task, or none at all, aren't counted. Shown as the median.",
+    rangeAppliesTo: "started_at",
+  },
+  runbook_day1_readiness: {
+    id: "runbook_day1_readiness",
+    label: "Day-1 readiness",
+    definition:
+      "Onboarding runbooks (started, not cancelled, with at least one Day-1-blocking task) whose start date is in range and has arrived, where every Day-1-blocking task was resolved before midnight at the start of the start date in the runbook's time zone, divided by all such runbooks.",
+    rangeAppliesTo: "anchor_date (the start date)",
+  },
+  runbook_access_removal: {
+    id: "runbook_access_removal",
+    label: "Access removed after the last day",
+    definition:
+      "For offboarding runbooks (not cancelled) whose cut-off (cutoff_at, else midnight starting the last day) is in range: the time from the cut-off to the \"Block sign-in\" task (key block_signin) being resolved, 0 when it was done before the cut-off. Runbooks where it isn't done yet aren't counted. Shown as the median.",
+    rangeAppliesTo: "cutoff_at (else anchor_date)",
+  },
+  runbooks_open: {
+    id: "runbooks_open",
+    label: "Open runbooks",
+    definition: "Runbooks in state requested or active right now. Group by Runbook state to see each.",
+    rangeAppliesTo: "now",
+  },
+  runbook_tasks_overdue: {
+    id: "runbook_tasks_overdue",
+    label: "Overdue runbook tasks",
+    definition: "Runbook task tickets whose due_at has passed and that are not resolved or closed, right now. Grouped by department, a task counts under its department and each parent department.",
+    rangeAppliesTo: "now",
   },
 };
 
