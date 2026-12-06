@@ -73,4 +73,11 @@ describe("renderTemplate", () => {
   it("leaves unknown placeholders empty and other braces alone", () => {
     expect(renderTemplate("{{custom.gone}}|{{nope.x}}|{not a placeholder}", context)).toBe("||{not a placeholder}");
   });
+
+  it("fills the helpdesk name, and leaves it empty when the caller has none", () => {
+    expect(renderTemplate("Thanks for contacting {{helpdesk.name}}.", { ...context, helpdesk: { name: "Acme IT" } })).toBe(
+      "Thanks for contacting Acme IT.",
+    );
+    expect(renderTemplate("[{{helpdesk.name}}]", context)).toBe("[]");
+  });
 });

@@ -973,10 +973,16 @@ export async function reply(actor: Actor, input: z.input<typeof ReplyInput>, db:
       .returning({ id: messages.id });
     const files = await claimFiles(tx, actor, { ticketId: current.id, messageId: message.id, attachmentIds: data.attachmentIds, imageIds: body.imageIds });
     await queueEmailSend(tx, { messageId: message.id, ticketId: current.id });
-    await tx
-      .update(tickets)
-      .set({ firstResponseAt: sql`coalesce(${tickets.firstResponseAt}, now())` })
-      .where(eq(tickets.id, current.id));
+    // Only a person or the AI answering counts as the first response. An
+    // automatic email from a workflow (like "we got your message") must not
+    // stop the SLA clock, move the ticket to "open" or flatter the reports.
+    const answers = actor.type !== "workflow" && actor.type !== "system";
+    if (answers) {
+      await tx
+        .update(tickets)
+        .set({ firstResponseAt: sql`coalesce(${tickets.firstResponseAt}, now())` })
+        .where(eq(tickets.id, current.id));
+    }
     await writeTicketEvent(tx, actor, {
       ticketId: current.id,
       type: "message_added",
@@ -992,7 +998,7 @@ export async function reply(actor: Actor, input: z.input<typeof ReplyInput>, db:
       },
     });
     // The first answer moves a new ticket into "open".
-    if (current.status === "new") {
+    if (answers && current.status === "new") {
       await tx.update(tickets).set({ status: "open" }).where(eq(tickets.id, current.id));
       await writeTicketEvent(tx, actor, { ticketId: current.id, type: "status_changed", field: "status", oldValue: "new", newValue: "open" });
     }

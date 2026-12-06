@@ -38,7 +38,7 @@ import {
 } from "@/lib/workflows/conditions";
 import { validateActions, WorkflowRuleSchema, type WorkflowAction, type WorkflowTrigger } from "@/lib/workflows/rule";
 import type { TemplateContext } from "@/lib/workflows/template";
-import type { DbOrTx } from "./messages";
+import { getSupportSender, type DbOrTx } from "./messages";
 import { parseInput } from "./shared";
 
 /**
@@ -440,7 +440,11 @@ export async function dryRun(actor: Actor, input: z.input<typeof DryRunInput>): 
 
 /** What actions need about the ticket: its number, tags, and placeholder values. */
 export async function loadRunContext(ticketId: string, db: DbOrTx = getDb()): Promise<{ number: number; tags: string[]; template: TemplateContext }> {
-  const [[row], defs] = await Promise.all([factsQuery(db).where(eq(tickets.id, ticketId)), ticketFieldDefs(db)]);
+  const [[row], defs, support] = await Promise.all([
+    factsQuery(db).where(eq(tickets.id, ticketId)),
+    ticketFieldDefs(db),
+    getSupportSender(db),
+  ]);
   if (!row) throw new NotFound("Ticket not found");
   const custom: Record<string, string> = {};
   for (const def of defs) custom[def.key] = formatFieldValue(toCustomDef(def), row.custom?.[def.key]);
@@ -450,6 +454,7 @@ export async function loadRunContext(ticketId: string, db: DbOrTx = getDb()): Pr
     template: {
       ticket: { number: row.number, subject: row.subject, status: row.status, priority: row.priority, category: row.category },
       requester: { name: row.requesterName, email: row.requesterEmail },
+      helpdesk: { name: support.name },
       custom,
     },
   };

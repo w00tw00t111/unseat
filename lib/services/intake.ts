@@ -29,9 +29,9 @@ import { AI_STEP_JOB } from "@/lib/ai/step-job";
 import type { Actor } from "@/lib/auth/actor";
 import { assertCan } from "@/lib/auth/can";
 import { getDb, type Db } from "@/lib/db/client";
-import { attachments, jobs, messages, notifications, rateLimits, tickets, users } from "@/lib/db/schema";
+import { attachments, jobs, messages, notifications, tickets, users } from "@/lib/db/schema";
 import { checkAgentReply, type AgentReplyCheck } from "@/lib/email/agent-reply";
-import { detectAutoReply, NO_REPLY_SENDERS } from "@/lib/email/auto-reply";
+import { detectAutoReply } from "@/lib/email/auto-reply";
 import { normalizeAddress, normalizeMessageId } from "@/lib/email/headers";
 import { replyMessageId, tokensFromAddresses } from "@/lib/email/message-id";
 import { stripQuotedText } from "@/lib/email/quotes";
@@ -39,7 +39,7 @@ import { htmlToText, referencedContentIds, sanitizeEmailHtml } from "@/lib/email
 import { decideThread } from "@/lib/email/threading";
 import { writeTicketEvent } from "@/lib/events/write-ticket-event";
 import { runWorkflowJob, runWorkflows, WORKFLOW_RUN_JOB } from "@/lib/workflows/engine";
-import { deliverOutboundMessage, EMAIL_SEND_JOB, getSupportSender, isOwnAddress, queueEmailSend, type Tx } from "./messages";
+import { deliverOutboundMessage, EMAIL_SEND_JOB, getSupportSender, isOwnAddress, type Tx } from "./messages";
 import { deliverNotification, NOTIFICATION_SEND_JOB, queueAgentNotification } from "./notifications";
 import { parseInput } from "./shared";
 import { syncSla } from "./sla-engine";
@@ -94,9 +94,6 @@ export type IntakeResult =
       /** Follow-up jobs to run after the response (see runTicketJobs). */
       jobIds: string[];
     };
-
-/** At most this many acknowledgement emails per sender per hour (loop protection). */
-const AUTO_ACK_PER_HOUR = 3;
 
 /** Postgres "unique_violation". */
 const UNIQUE_VIOLATION = "23505";
@@ -192,28 +189,6 @@ async function findOrCreateRequester(tx: Tx, from: { address: string; name?: str
   await tx.insert(users).values({ email, name, role: "requester" }).onConflictDoNothing({ target: users.email });
   const [user] = await tx.select({ id: users.id, role: users.role }).from(users).where(eq(users.email, email));
   return user;
-}
-
-/**
- * Count one acknowledgement for this sender in the current hour and say
- * whether another is allowed. The counter lives in Postgres so it works on
- * serverless, where every request may run in a fresh process.
- */
-async function allowAutoAck(tx: Tx, address: string): Promise<boolean> {
-  const key = `auto-ack:${normalizeAddress(address)}`;
-  const [row] = await tx
-    .insert(rateLimits)
-    .values({ key, count: 1, windowStart: new Date() })
-    .onConflictDoUpdate({
-      target: rateLimits.key,
-      set: {
-        // A window older than an hour starts over at 1; otherwise add one.
-        count: sql`case when ${rateLimits.windowStart} < now() - interval '1 hour' then 1 else ${rateLimits.count} + 1 end`,
-        windowStart: sql`case when ${rateLimits.windowStart} < now() - interval '1 hour' then now() else ${rateLimits.windowStart} end`,
-      },
-    })
-    .returning({ count: rateLimits.count });
-  return row.count <= AUTO_ACK_PER_HOUR;
 }
 
 // ---------------------------------------------------------------------------
@@ -501,10 +476,10 @@ export async function receiveEmail(actor: Actor, input: InboundEmail): Promise<I
             });
             if (job) jobIds.push(job);
           }
-        } else {
-          const ackJob = await queueAutoAck(tx, actor, { ticketId, ticketNumber, fromAddress, support });
-          if (ackJob) jobIds.push(ackJob);
         }
+        // A new ticket's "we got your message" email is the built-in
+        // "Acknowledge new requests" workflow (migration 0010), so admins can
+        // reword it or turn it off like any other rule.
       }
 
       if (files.attachments.length > 0) {
@@ -588,39 +563,6 @@ async function reopenOnReply(
   if (ticket.status === "resolved") {
     await writeTicketEvent(tx, actor, { ticketId: ticket.id, type: "reopened", meta: { via: "email" } });
   }
-}
-
-/** "We got your message" for a new ticket, within the loop-protection limits. */
-async function queueAutoAck(
-  tx: Tx,
-  actor: Actor,
-  input: { ticketId: string; ticketNumber: number; fromAddress: string; support: { name: string; domain: string } },
-): Promise<string | null> {
-  if (NO_REPLY_SENDERS.test(input.fromAddress)) return null;
-  if (!(await allowAutoAck(tx, input.fromAddress))) return null;
-
-  const [ack] = await tx
-    .insert(messages)
-    .values({
-      ticketId: input.ticketId,
-      channel: "email",
-      direction: "out",
-      visibility: "public",
-      authorType: "system",
-      bodyText: [
-        `Thanks for contacting ${input.support.name}. We received your request and opened ticket #${input.ticketNumber}.`,
-        "",
-        "Reply to this email to add more details. Please keep the ticket number in the subject.",
-      ].join("\n"),
-      emailMessageId: replyMessageId(input.ticketNumber, input.support.domain),
-    })
-    .returning({ id: messages.id });
-  await writeTicketEvent(tx, actor, {
-    ticketId: input.ticketId,
-    type: "message_added",
-    meta: { via: "email", messageId: ack.id, direction: "out", visibility: "public", authorType: "system", autoAck: true },
-  });
-  return queueEmailSend(tx, { messageId: ack.id, ticketId: input.ticketId });
 }
 
 // ---------------------------------------------------------------------------
@@ -772,7 +714,7 @@ export async function runInboxJob(jobId: string): Promise<"done" | "busy" | "fai
 /** The name agreed for the sweep. Runs any inbox job type, not only ticket.process. */
 export const processTicketJob = runInboxJob;
 
-/** Emails go out before workflows and AI run, so the acknowledgement arrives first. */
+/** Emails already queued go out before workflows and the AI run for the ticket. */
 const JOB_ORDER: Record<string, number> = { [EMAIL_SEND_JOB]: 0, [NOTIFICATION_SEND_JOB]: 1, [TICKET_PROCESS_JOB]: 2 };
 
 /**

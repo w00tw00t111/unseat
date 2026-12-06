@@ -10,13 +10,13 @@
 //      it (Rule 5). Resend's idempotency key stops a retry from sending twice.
 
 import "server-only";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { getBlobStore } from "@/lib/adapters/blob";
 import { getEmailAdapter } from "@/lib/adapters/email";
 import type { EmailAddress, OutboundAttachment, OutboundEmail } from "@/lib/adapters/email/types";
 import { getDb, type Db } from "@/lib/db/client";
-import { attachments, jobs, mailboxes, messages, tickets, users } from "@/lib/db/schema";
-import { autoSubmittedFor } from "@/lib/email/auto-reply";
+import { attachments, jobs, mailboxes, messages, rateLimits, tickets, users } from "@/lib/db/schema";
+import { autoSubmittedFor, NO_REPLY_SENDERS } from "@/lib/email/auto-reply";
 import { domainOf, normalizeAddress, stripPlusTag } from "@/lib/email/headers";
 import { withSubjectToken } from "@/lib/email/threading";
 import { getSettings } from "@/lib/settings";
@@ -45,6 +45,44 @@ export type SupportSender = {
  */
 export function isOwnAddress(sender: SupportSender, address: string): boolean {
   return sender.allAddresses.includes(stripPlusTag(address));
+}
+
+/** At most this many automatic emails (workflow replies) per sender per hour. */
+export const AUTOMATIC_REPLIES_PER_HOUR = 3;
+
+/**
+ * Loop protection for email nobody typed, such as the "we got your message"
+ * workflow. Two mail robots answering each other would otherwise trade
+ * emails forever. Refuses no-reply and bounce senders and our own addresses,
+ * then counts one email for this sender in the current hour. The counter
+ * lives in Postgres so it works on serverless, where each request may run in
+ * a fresh process.
+ */
+export async function allowAutomaticReply(
+  db: DbOrTx,
+  sender: SupportSender,
+  address: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const to = normalizeAddress(address);
+  if (NO_REPLY_SENDERS.test(to)) return { ok: false, reason: "the requester's address doesn't take replies" };
+  if (isOwnAddress(sender, to)) return { ok: false, reason: "the requester is our own support address" };
+  const key = `auto-reply:${to}`;
+  const [row] = await db
+    .insert(rateLimits)
+    .values({ key, count: 1, windowStart: new Date() })
+    .onConflictDoUpdate({
+      target: rateLimits.key,
+      set: {
+        // A window older than an hour starts over at 1; otherwise add one.
+        count: sql`case when ${rateLimits.windowStart} < now() - interval '1 hour' then 1 else ${rateLimits.count} + 1 end`,
+        windowStart: sql`case when ${rateLimits.windowStart} < now() - interval '1 hour' then now() else ${rateLimits.windowStart} end`,
+      },
+    })
+    .returning({ count: rateLimits.count });
+  if (row.count > AUTOMATIC_REPLIES_PER_HOUR) {
+    return { ok: false, reason: `this sender already got ${AUTOMATIC_REPLIES_PER_HOUR} automatic emails in the last hour` };
+  }
+  return { ok: true };
 }
 
 /**

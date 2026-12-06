@@ -87,10 +87,16 @@ describe("intake workflow runs", { timeout: 120_000 }, () => {
   it("keys each run by the inbound message, so a retried job never runs a rule twice", async () => {
     const result = await receive("ann@acme-robotics.example", "Printer offline");
     const runs = await db.select().from(workflowRuns).where(eq(workflowRuns.ticketId, result.ticketId));
+    // Two ticket.created rules: the built-in "Acknowledge new requests"
+    // (migration 0010) and this file's "Note new tickets".
     expect(runs.map((r) => [r.trigger, r.eventKey]).sort()).toEqual([
       ["field.changed", `${result.messageId}:ai`],
       ["ticket.created", result.messageId],
+      ["ticket.created", result.messageId],
     ]);
+    const acks = () =>
+      db.select().from(messages).where(and(eq(messages.ticketId, result.ticketId), eq(messages.direction, "out"), eq(messages.visibility, "public")));
+    expect(await acks()).toHaveLength(1);
 
     // Run the same job again, as the sweep would after a crash.
     const [job] = await db.select().from(jobs).where(and(eq(jobs.type, "ticket.process")));
@@ -98,7 +104,8 @@ describe("intake workflow runs", { timeout: 120_000 }, () => {
     await intake.runInboxJob(job.id);
     const notes = await db.select().from(messages).where(and(eq(messages.ticketId, result.ticketId), eq(messages.visibility, "internal")));
     expect(notes).toHaveLength(1);
-    expect(await db.select().from(workflowRuns).where(eq(workflowRuns.ticketId, result.ticketId))).toHaveLength(2);
+    expect(await acks()).toHaveLength(1);
+    expect(await db.select().from(workflowRuns).where(eq(workflowRuns.ticketId, result.ticketId))).toHaveLength(3);
   });
 
   it("the post-AI run sees the AI's change even with the app clock ahead of the database", async () => {

@@ -15,7 +15,7 @@ import { buildEml, type DevInboundJson } from "@/lib/adapters/email/dev-inbound"
 import { readOutbox } from "@/lib/adapters/email/capture";
 import { systemActor } from "@/lib/auth/actor";
 import { closeDb, type Db } from "@/lib/db/client";
-import { accounts, attachments, jobs, messages, notifications, ticketEvents, tickets, users } from "@/lib/db/schema";
+import { accounts, attachments, jobs, messages, notifications, ticketEvents, tickets, users, workflowRuns, workflows } from "@/lib/db/schema";
 import { parseEml } from "@/lib/email/parse-eml";
 import { createTempDatabase } from "@/test/temp-database";
 
@@ -104,9 +104,16 @@ describe("email intake", () => {
     expect(inbound.bodyHtmlSanitized).toBe("<p>Since this morning</p>");
     expect(inbound.rawBlobKey).toMatch(/raw\.eml$/);
 
-    // Intake's own events (the AI pipeline may add ai_step events after these).
+    // Intake's own events, then the built-in "Acknowledge new requests"
+    // workflow (migration 0010) replying. The AI pipeline may add ai_step
+    // events after these.
     const types = (await eventsFor(result.ticketId)).map((e) => e.type).filter((t) => t !== "ai_step");
-    expect(types).toEqual(["created", "message_added", "message_added", "sla_applied"]);
+    expect(types).toEqual(["created", "message_added", "sla_applied", "message_added", "workflow_ran"]);
+    // An automatic acknowledgement isn't an answer: the ticket stays new and
+    // the first-response clock keeps running.
+    const [afterAck] = await db.select().from(tickets).where(eq(tickets.id, result.ticketId));
+    expect(afterAck.status).toBe("new");
+    expect(afterAck.firstResponseAt).toBeNull();
 
     const mail = await newMail();
     expect(mail).toHaveLength(1);
@@ -173,6 +180,39 @@ describe("email intake", () => {
   it("never acknowledges noreply senders but still opens a ticket", async () => {
     stored(await receive({ from: "noreply@monitor.example", subject: "Disk 95% full on FS01", text: "alert" }));
     expect(await newMail()).toHaveLength(0);
+  });
+
+  it("acknowledges through the built-in workflow, which an admin can reword or turn off", async () => {
+    const ACK_RULE = "00000000-0000-4000-8000-00000000b001";
+    const [rule] = await db.select().from(workflows).where(eq(workflows.id, ACK_RULE));
+    expect(rule).toMatchObject({ name: "Acknowledge new requests", enabled: true, trigger: "ticket.created" });
+
+    // The placeholders are filled in: the helpdesk name and the ticket number.
+    const first = stored(await receive({ from: "hana@acme-robotics.example", subject: "Badge reader", text: "x" }));
+    const [ack] = await newMail();
+    expect(ack.text).toContain(`opened ticket #${first.ticketNumber}.`);
+    expect(ack.text).not.toContain("{{");
+    const [run] = await db.select().from(workflowRuns).where(and(eq(workflowRuns.ticketId, first.ticketId), eq(workflowRuns.workflowId, ACK_RULE)));
+    expect(run.actionsApplied).toEqual([{ type: "send_reply_template", ok: true, detail: "reply queued" }]);
+
+    // Turned off, a new request gets no email (and still opens a ticket).
+    await db.update(workflows).set({ enabled: false }).where(eq(workflows.id, ACK_RULE));
+    try {
+      const second = stored(await receive({ from: "hana@acme-robotics.example", subject: "Second badge reader", text: "x" }));
+      expect(second.createdTicket).toBe(true);
+      expect((await newMail()).filter((m) => m.subject.includes(`[#${second.ticketNumber}]`))).toHaveLength(0);
+    } finally {
+      await db.update(workflows).set({ enabled: true }).where(eq(workflows.id, ACK_RULE));
+    }
+  });
+
+  it("logs a workflow reply skipped by loop protection", async () => {
+    const result = stored(await receive({ from: "noreply@backup.example", subject: "Backup finished", text: "ok" }));
+    expect(await newMail()).toHaveLength(0);
+    const [run] = await db.select().from(workflowRuns).where(eq(workflowRuns.ticketId, result.ticketId));
+    expect(run.actionsApplied).toEqual([
+      { type: "send_reply_template", ok: true, detail: "reply skipped: the requester's address doesn't take replies" },
+    ]);
   });
 
   it("stores attachments in blob storage", async () => {

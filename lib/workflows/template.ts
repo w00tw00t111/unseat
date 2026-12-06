@@ -1,6 +1,7 @@
 // Placeholders in workflow notes and reply templates:
 //   "Hi {{requester.name}}, we got ticket #{{ticket.number}} about {{ticket.subject}}."
 //   "Device: {{custom.device_type}}"
+//   "Thanks for contacting {{helpdesk.name}}."
 //
 // Unknown placeholders become empty text, never an error, so a renamed or
 // archived field can't stop a workflow. Values are inserted as plain text;
@@ -9,6 +10,8 @@
 export type TemplateContext = {
   ticket: { number: number; subject: string; status: string; priority: string; category: string | null };
   requester: { name: string | null; email: string };
+  /** The helpdesk name from Settings (branding, else the organisation). Optional for old callers. */
+  helpdesk?: { name: string };
   /** Custom values already formatted for people (option labels, "Yes"/"No"). */
   custom: Record<string, string>;
 };
@@ -30,6 +33,7 @@ function lookup(context: TemplateContext, scope: string, key: string): unknown {
     return (context.requester as Record<string, unknown>)[key];
   }
   if (scope === "custom") return context.custom[key];
+  if (scope === "helpdesk") return (context.helpdesk as Record<string, unknown> | undefined)?.[key];
   return null;
 }
 
@@ -41,4 +45,5 @@ export const TEMPLATE_PLACEHOLDERS = [
   "{{ticket.priority}}",
   "{{requester.name}}",
   "{{requester.email}}",
+  "{{helpdesk.name}}",
 ] as const;

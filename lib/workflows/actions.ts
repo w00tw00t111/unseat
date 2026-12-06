@@ -12,7 +12,7 @@
 import { enqueueAiStep } from "@/lib/ai/step-job";
 import type { Actor } from "@/lib/auth/actor";
 import { AppError } from "@/lib/errors";
-import type { DbOrTx } from "@/lib/services/messages";
+import { allowAutomaticReply, getSupportSender, type DbOrTx } from "@/lib/services/messages";
 import * as tickets from "@/lib/services/tickets";
 import type { WorkflowAction } from "./rule";
 import { renderTemplate, type TemplateContext } from "./template";
@@ -67,10 +67,15 @@ export async function applyAction(action: WorkflowAction, ctx: ActionContext, in
     case "add_note":
       await tickets.addNote(ctx.actor, { number: ctx.number, bodyText: renderTemplate(action.body, ctx.template) }, ctx.db);
       return "note added";
-    case "send_reply_template":
+    case "send_reply_template": {
+      // Loop protection: an automatic email to a mail robot can start two
+      // systems answering each other forever. Skipping is logged on the run.
+      const guard = await allowAutomaticReply(ctx.db, await getSupportSender(ctx.db), ctx.template.requester.email);
+      if (!guard.ok) return `reply skipped: ${guard.reason}`;
       // Queued as an email job by the tickets service, never sent inline.
       await tickets.reply(ctx.actor, { number: ctx.number, bodyText: renderTemplate(action.body, ctx.template) }, ctx.db);
       return "reply queued";
+    }
     case "run_ai_step": {
       // Never call the model here: it would hold this transaction's locks for
       // seconds. A job runs the step after commit, and retries if the AI is
