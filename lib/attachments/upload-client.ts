@@ -6,6 +6,8 @@
 // passed down by the ticket page):
 // - "direct": straight to Vercel Blob with a one-off token, so files above
 //   Vercel's 4.5 MB request limit work. Three calls: reserve, upload, confirm.
+//   If the browser can't reach Blob (a blocking network or extension), files
+//   up to 4 MB go through our server instead.
 // - "post":   one POST through our server (local disk, Docker).
 // - "none":   no file storage; refuse with a clear message.
 //
@@ -73,9 +75,27 @@ async function uploadDirect({ ticketNumber, file, onProgress, signal }: UploadOp
     });
   } catch (err) {
     if (signal?.aborted) throw err;
-    throw new UploadError(`"${file.name}" didn't upload. Try again.`);
+    // The browser couldn't reach the file store. Office networks and some
+    // browser extensions block uploads to storage sites they don't know, so
+    // keep the real reason for whoever opens the console, then send the file
+    // through our own server instead when it fits in one request.
+    console.error(`Direct upload of "${file.name}" failed`, err);
+    if (file.size <= MAX_POST_FALLBACK_BYTES) return uploadPost({ ticketNumber, file, mode: "post", onProgress, signal });
+    throw new UploadError(`"${file.name}" didn't upload: ${reasonOf(err)}. Try again, or attach a file under ${formatBytes(MAX_POST_FALLBACK_BYTES)}.`);
   }
   return postJson<AttachmentDto>({ type: "complete", id }, signal);
+}
+
+/**
+ * Largest file worth retrying through our server: Vercel refuses request
+ * bodies over 4.5 MB, and the form adds a little around the file.
+ */
+const MAX_POST_FALLBACK_BYTES = 4 * 1024 * 1024;
+
+/** A short reason from an unknown error, for the message the agent sees. */
+function reasonOf(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  return message.replace(/^Vercel Blob:\s*/i, "").slice(0, 120) || "the connection failed";
 }
 
 /** One POST; XMLHttpRequest because fetch can't report upload progress. */
