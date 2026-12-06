@@ -76,7 +76,8 @@ export async function sweepSla({ now = new Date(), limit = 200 }: SweepSlaInput 
 }
 
 async function sweepTicket(tx: Tx, ticketId: string, now: Date): Promise<Outcome | null> {
-  const [ticket] = await tx.select().from(tickets).where(eq(tickets.id, ticketId)).for("update");
+  // See lib/services/ticket-lock.ts for why not FOR UPDATE.
+  const [ticket] = await tx.select().from(tickets).where(eq(tickets.id, ticketId)).for("no key update");
   if (!ticket || ticket.status === "resolved" || ticket.status === "closed" || ticket.slaPausedAt || ticket.runbookId) return null;
 
   const history = await loadSlaHistory(tx, ticket);

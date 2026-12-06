@@ -15,10 +15,13 @@
 import { generateText, Output, type LanguageModel } from "ai";
 import type { z } from "zod";
 import { ValidationFailed } from "@/lib/errors";
+import type { RelatedContext, SuggestionSettings } from "@/lib/services/suggestions-propose";
 import { decideAutoSend, filterAiCustomValues, filterAiTeam, type FieldDefForGuard, type TeamForGuard } from "./guard";
-import { answerPrompt, draftPrompt, summaryPrompt, teamTree, triagePrompt, type ArticleForPrompt, type PromptMessage, type ThreadMessage } from "./prompts";
+import { answerPrompt, draftPrompt, relatedPrompt, summaryPrompt, teamTree, triagePrompt, type ArticleForPrompt, type PromptMessage, type ThreadMessage } from "./prompts";
 import { toEmailText } from "./plain-text";
-import { AnswerOutput, DraftOutput, SummaryOutput, TriageOutput, type AiRunStep } from "./schemas";
+import { planSuggestions, type PlannedSuggestion } from "./related";
+import { AnswerOutput, DraftOutput, RelatedOutput, SummaryOutput, TriageOutput, type AiRunStep } from "./schemas";
+import { issuesToSplit, type AcceptedIssue } from "./split-guard";
 
 export type PipelineTrigger = "ticket.created" | "reply.received";
 
@@ -67,6 +70,27 @@ export type StepRecord = {
 
 export type AiStateValue = "none" | "pending" | "running" | "done" | "failed" | "skipped";
 
+/**
+ * Tickets made by splitting or cloning already have an agent involved, so
+ * the AI drafts on them and never answers by itself (spec 6.2).
+ */
+export const NO_AUTO_SEND_ORIGINS: readonly string[] = ["split", "clone"];
+
+/**
+ * Merge, link and split suggestions (v1.3). Optional, so a caller without
+ * them (older tests, a single workflow step) simply skips those steps. The
+ * AI only proposes: each one becomes an actions row a person approves.
+ */
+export interface SuggestionDeps {
+  settings(): Promise<SuggestionSettings>;
+  /** The new ticket and up to 8 candidates it may duplicate, found in SQL. */
+  relatedContext(ticketId: string): Promise<RelatedContext>;
+  proposeRelated(input: { ticketId: string; ticketNumber: number; messageId: string; suggestions: PlannedSuggestion[] }): Promise<{ actionIds: string[] }>;
+  proposeSplits(input: { ticketId: string; messageId: string; issues: AcceptedIssue[] }): Promise<{ actionIds: string[] }>;
+  /** An open merge suggestion at or above the threshold exists: don't auto-send. */
+  hasStrongDuplicate(ticketId: string): Promise<boolean>;
+}
+
 export interface PipelineDeps {
   resolveModel(): Promise<{ provider: string; modelId: string; model: LanguageModel } | null>;
   claim(ticketId: string): Promise<
@@ -104,6 +128,9 @@ export interface PipelineDeps {
   reply(ticketNumber: number, bodyMd: string, citedArticleIds: string[], confidence: number): Promise<void>;
   /** A link customers can open for a published article, or null if none. */
   articleUrl(articleId: string): string | null;
+  /** How the ticket came to exist (tickets.created_via). Left out: treated as an ordinary ticket. */
+  ticketOrigin?(ticketId: string): Promise<string | null>;
+  suggestions?: SuggestionDeps;
 }
 
 // ---------------------------------------------------------------------------
@@ -172,20 +199,32 @@ export class PipelineRun {
   ) {}
 
   async fullPipeline(): Promise<void> {
-    const triage = await this.triage();
+    const triage = await this.triage({ proposeSplits: true });
     await this.summary();
+    // After the summary: candidates are found by the subject and summary.
+    await this.related();
     const articles = await this.kbSearch(triage.searchQuery || this.ticket.subject);
     const answer = await this.answer(articles);
 
     const offered = articles.map((a) => a.id);
     const cited = answer.cited_article_ids.filter((id) => offered.includes(id));
     const published = (await this.deps.publishedArticles(cited)).map((a) => a.id);
-    const decision = decideAutoSend({
+    let decision = decideAutoSend({
       settings: await this.deps.autoSendSettings(),
       answer,
       offeredArticleIds: offered,
       publishedArticleIds: published,
     });
+    // A split or cloned ticket: an agent is already on it (spec 6.2).
+    const origin = decision.allowed ? await this.deps.ticketOrigin?.(this.ticket.id) : null;
+    if (decision.allowed && origin && NO_AUTO_SEND_ORIGINS.includes(origin)) {
+      decision = { allowed: false, reason: `No auto-send on a ${origin === "clone" ? "cloned" : "split"} ticket: drafted for an agent` };
+    }
+    // A likely duplicate of an open ticket: draft instead, so the same person
+    // isn't answered twice about one issue before an agent decides (spec 8.1).
+    if (decision.allowed && (await this.deps.suggestions?.hasStrongDuplicate(this.ticket.id))) {
+      decision = { allowed: false, reason: "Likely duplicate of an open ticket: drafted for an agent to check" };
+    }
 
     if (decision.allowed) {
       await this.sendReply(answer, decision.citedArticleIds, articles);
@@ -202,7 +241,8 @@ export class PipelineRun {
   }
 
   // Step 1 ------------------------------------------------------------------
-  async triage(): Promise<{ category: string | null; priority: string; searchQuery: string }> {
+  /** proposeSplits: only the full pipeline on a new ticket offers to split it. */
+  async triage(options: { proposeSplits?: boolean } = {}): Promise<{ category: string | null; priority: string; searchQuery: string }> {
     const done = await this.deps.findCompletedStep(this.ticket.id, this.messageId, "triage");
     if (done) {
       this.changedFields.push(...((done.changedFields as string[]) ?? []));
@@ -241,8 +281,10 @@ export class PipelineRun {
       if (team.teamId) patch.teamId = team.teamId;
       const changed = await this.deps.updateTicket(this.ticket.number, patch);
       this.changedFields.push(...changed);
+      const split = options.proposeSplits && trigger ? await this.proposeSplits(output.issues, trigger) : null;
       return {
         changedFields: changed,
+        ...(split ? { splitSuggestions: split.suggested, issuesDropped: split.dropped } : {}),
         rejectedCustom: custom.rejected,
         ...(team.rejected ? { rejectedTeam: team.rejected } : {}),
         ...(routing.enabled && !unrouted ? { teamRouting: "Already routed" } : {}),
@@ -256,6 +298,19 @@ export class PipelineRun {
     return { category: result.category, priority: result.priority, searchQuery: result.search_query };
   }
 
+  /**
+   * Multi-issue emails (spec 8.2): with two or more requests whose excerpts
+   * really are in the email, every request after the first becomes a split
+   * suggestion. Returns null when the setting is off.
+   */
+  private async proposeSplits(issues: TriageOutput["issues"], trigger: PipelineMessage): Promise<{ suggested: number; dropped: number } | null> {
+    const s = this.deps.suggestions;
+    if (!s || !(await s.settings()).suggestSplits) return null;
+    const { split, rejected } = issuesToSplit(issues, trigger.bodyText);
+    if (split.length) await s.proposeSplits({ ticketId: this.ticket.id, messageId: trigger.id, issues: split });
+    return { suggested: split.length, dropped: rejected };
+  }
+
   // Step 2 ------------------------------------------------------------------
   async summary(): Promise<void> {
     if (await this.deps.findCompletedStep(this.ticket.id, this.messageId, "summary")) return;
@@ -264,6 +319,53 @@ export class PipelineRun {
       // The header summary isn't a workflow field, so it isn't reported as changed.
       await this.deps.updateTicket(this.ticket.number, { summary: output.summary });
       return { summary: output.summary };
+    });
+  }
+
+  // Step 2b: likely duplicates (spec 8.1) --------------------------------------
+  async related(): Promise<void> {
+    const s = this.deps.suggestions;
+    if (!s) return;
+    if (await this.deps.findCompletedStep(this.ticket.id, this.messageId, "related")) return;
+    const settings = await s.settings();
+    if (!settings.suggestDuplicates) return;
+
+    const started = Date.now();
+    const context = await s.relatedContext(this.ticket.id);
+    if ("skip" in context || context.candidates.length === 0) {
+      // Nothing to compare: no model call, so no cost. Still on the timeline.
+      const reason = "skip" in context ? context.skip : "No open tickets from this requester or organization match";
+      await this.deps.recordRun(this.ticket.id, this.messageId, {
+        step: "related",
+        provider: "postgres",
+        model: "full-text search",
+        inputSummary: `Ticket #${this.ticket.number}: candidate search`,
+        output: { candidates: [] },
+        inputTokens: 0,
+        outputTokens: 0,
+        latencyMs: Date.now() - started,
+        status: "ok",
+        meta: { candidates: 0, modelCalled: false, reason },
+      });
+      return;
+    }
+
+    const candidateNumbers = context.candidates.map((c) => c.number);
+    const prompt = relatedPrompt({ ticket: context.ticket, candidates: context.candidates });
+    await this.call("related", RelatedOutput, prompt, async (output) => {
+      const planned = planSuggestions({ ticketNumber: this.ticket.number, matches: output.matches, candidateNumbers, threshold: settings.mergeThreshold });
+      const { actionIds } = planned.length
+        ? await s.proposeRelated({ ticketId: this.ticket.id, ticketNumber: this.ticket.number, messageId: this.messageId, suggestions: planned })
+        : { actionIds: [] };
+      return {
+        candidates: candidateNumbers.length,
+        candidateNumbers,
+        modelCalled: true,
+        suggestions: planned.map((p) => ({ type: p.type, otherNumber: p.otherNumber, confidence: p.confidence })),
+        // Matches naming a ticket that wasn't a candidate are dropped (Rule 8).
+        dropped: output.matches.length - planned.length,
+        actionIds,
+      };
     });
   }
 

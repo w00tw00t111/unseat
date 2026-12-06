@@ -197,3 +197,82 @@ describe("can(): HR runbooks", () => {
     });
   }
 });
+
+// Spec v1.3 section 9: who may merge, unmerge, split, clone and link tickets.
+describe("can(): merge, split, clone and links", () => {
+  const MERGE_ACTIONS = ["ticket.merge", "ticket.unmerge", "ticket.split", "ticket.clone", "ticket.link"] as const;
+  const key = (scopes: Actor["scopes"]): Actor => ({ type: "api_key", id: "k-merge", role: null, scopes });
+  const mcp = (scopes: Actor["scopes"]): Actor => ({ type: "mcp", id: "t-merge", role: null, scopes });
+
+  it("lets admins and agents do all of them", () => {
+    for (const action of MERGE_ACTIONS) {
+      expect(can(admin, action)).toBe(true);
+      // Unmerge: any agent who can see both tickets (spec 15.3); visibility is checked by the service.
+      expect(can(agent, action)).toBe(true);
+    }
+  });
+
+  it("never lets the AI or a workflow do any of them (Rule 8)", () => {
+    for (const action of MERGE_ACTIONS) {
+      expect(can(aiActor(), action)).toBe(false);
+      expect(can(workflowActor("wf-1"), action)).toBe(false);
+    }
+  });
+
+  it("never lets a requester do any of them, even on their own ticket", () => {
+    for (const action of MERGE_ACTIONS) {
+      expect(can(requester, action)).toBe(false);
+      expect(can(requester, action, { requesterId: "u-req" })).toBe(false);
+    }
+  });
+
+  it("gives API keys split, clone and link with tickets:write, and merge only with tickets:merge", () => {
+    const write = key(["tickets:read", "tickets:write"]);
+    expect(can(write, "ticket.split")).toBe(true);
+    expect(can(write, "ticket.clone")).toBe(true);
+    expect(can(write, "ticket.link")).toBe(true);
+    // A key with tickets:write can't merge by accident (spec 15.5).
+    expect(can(write, "ticket.merge")).toBe(false);
+    expect(can(write, "ticket.unmerge")).toBe(false);
+
+    const merge = key(["tickets:merge"]);
+    expect(can(merge, "ticket.merge")).toBe(true);
+    expect(can(merge, "ticket.unmerge")).toBe(true);
+    // tickets:merge is about merging only.
+    expect(can(merge, "ticket.split")).toBe(false);
+    expect(can(merge, "ticket.clone")).toBe(false);
+    expect(can(merge, "ticket.link")).toBe(false);
+    expect(can(merge, "ticket.update")).toBe(false);
+
+    expect(can(key(["tickets:read"]), "ticket.link")).toBe(false);
+  });
+
+  it("lets MCP clients clone and link but never merge, unmerge or split, whatever their scopes", () => {
+    const all = mcp(["tickets:read", "tickets:write", "tickets:merge", "kb:read", "reports:read"]);
+    // They may only propose these (an actions row a person approves).
+    expect(can(all, "ticket.merge")).toBe(false);
+    expect(can(all, "ticket.unmerge")).toBe(false);
+    expect(can(all, "ticket.split")).toBe(false);
+    expect(can(all, "ticket.clone")).toBe(true);
+    expect(can(all, "ticket.link")).toBe(true);
+    expect(can(mcp(["tickets:read"]), "ticket.link")).toBe(false);
+  });
+
+  it("lets people, not the AI or workflows, change who is copied on replies", () => {
+    expect(can(admin, "ticket.recipients")).toBe(true);
+    expect(can(agent, "ticket.recipients")).toBe(true);
+    expect(can(key(["tickets:write"]), "ticket.recipients")).toBe(true);
+    expect(can(key(["tickets:read"]), "ticket.recipients")).toBe(false);
+    expect(can(key(["tickets:merge"]), "ticket.recipients")).toBe(false);
+    // Rule 8: an email could otherwise talk the AI into copying an outsider.
+    expect(can(aiActor(), "ticket.recipients")).toBe(false);
+    expect(can(workflowActor("wf-1"), "ticket.recipients")).toBe(false);
+    expect(can(requester, "ticket.recipients", { requesterId: "u-req" })).toBe(false);
+  });
+
+  it("assertCan throws Forbidden for a denied merge", () => {
+    expect(() => assertCan(aiActor(), "ticket.merge")).toThrow(Forbidden);
+    expect(() => assertCan(key(["tickets:write"]), "ticket.merge")).toThrow(Forbidden);
+    expect(() => assertCan(agent, "ticket.merge")).not.toThrow();
+  });
+});

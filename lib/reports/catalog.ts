@@ -11,6 +11,8 @@ export type MetricUnit = "count" | "duration" | "percent" | "usd";
 
 export const BUILDER_METRIC_IDS = [
   "tickets_created",
+  "tickets_merged",
+  "tickets_split",
   "tickets_resolved",
   "tickets_open",
   "ai_resolved",
@@ -58,7 +60,9 @@ export function countOf(n: number, noun: SampleNoun = "ticket"): string {
 }
 
 export const BUILDER_METRICS: Record<BuilderMetricId, BuilderMetric> = {
-  tickets_created: { id: "tickets_created", label: "Tickets created", help: "How many tickets arrived in the date range.", unit: "count", definition: "tickets_created", snapshot: false, higherIsBetter: null },
+  tickets_created: { id: "tickets_created", label: "Tickets created", help: "How many tickets arrived in the date range. Duplicates merged into another ticket aren't counted.", unit: "count", definition: "tickets_created", snapshot: false, higherIsBetter: null },
+  tickets_merged: { id: "tickets_merged", label: "Tickets merged", help: "Duplicates combined into another ticket in the date range; not counted in Tickets created.", unit: "count", definition: "tickets_merged", snapshot: false, higherIsBetter: null },
+  tickets_split: { id: "tickets_split", label: "Tickets split", help: "Tickets split off another ticket in the date range. They're real new issues, so Tickets created counts them too.", unit: "count", definition: "tickets_split", snapshot: false, higherIsBetter: null },
   tickets_resolved: { id: "tickets_resolved", label: "Tickets resolved", help: "How many tickets were resolved in the date range and are still resolved or closed.", unit: "count", definition: "tickets_resolved", snapshot: false, higherIsBetter: true },
   tickets_open: { id: "tickets_open", label: "Open tickets (now)", help: "How many tickets are new, open or waiting right now. The date range doesn't apply.", unit: "count", definition: "tickets_open", snapshot: true, higherIsBetter: false },
   ai_resolved: { id: "ai_resolved", label: "Resolved by AI", help: "Tickets the AI resolved in the date range without a person replying to the requester.", unit: "count", definition: "ai_resolved", snapshot: false, higherIsBetter: true },

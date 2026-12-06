@@ -244,3 +244,79 @@ Format: **ID — Decision.** Why.
 - **D211 — A seeded shared "Runbooks" view (migration 0015) lists requested and running runbooks**, so intake requests waiting for review show up next to active ones.
 - **D212 — Runbook tickets are exempt from SLA policies, like their tasks, in every state.** A runbook's targets are its task due dates and its key date, and the readiness check covers it. Before this, a runbook got an SLA only when its status changed, so one started from an intake request would breach its first-response target while one an agent started never did.
 - **D213 — An SLA a runbook ticket picked up earlier is removed on its next sync**, recorded as `field_changed` on `sla_policy` (old policy id, the old due dates in `meta`, reason "runbook"), because there is no "SLA removed" event type. The SLA sweep and the inbox countdown skip runbook tickets too.
+
+## 2026-12-06 — v1.3: merge, split and clone tickets
+
+The owner accepted the spec's six recommended defaults: merge notifies the merged tickets' requesters by default and never the primary's; "Tickets created" excludes merged tickets, with a separate "Tickets merged" metric and an "Include merged tickets" toggle; any agent who can see both tickets may unmerge; SLA breaches that happened before a merge still count as breaches, but merged tickets leave the compliance ratios; API keys need a separate `tickets:merge` scope; and a split tells the requester by default.
+
+### Schema and permissions (migration 0016)
+- **D214 — No "merged" status.** A merged ticket is `closed` with `merged_into_id` set, so the status check, status lists, SLA pausing and reports need no change. The app shows "Merged" wherever the pointer is set.
+- **D215 — Each merge is recorded in `ticket_merges`**, listing exactly what moved and the merged ticket's state before, so unmerge can move it all back and leave anything added after the merge. A ticket can be merged once at a time (a partial unique index).
+- **D216 — Extra reply recipients live in `ticket_recipients`**, so a merged ticket's requester keeps getting replies on the primary. Agents can add and remove people too, which also covers CCs before merge existed.
+- **D217 — Likely duplicates are found with a generated `search` column (subject, then summary) and Postgres full-text search**, with no extension, so it runs the same on Neon, Docker Postgres and Azure.
+- **D218 — The reporting views gain the merge columns at the end** (`merged_into_id`, `merged_into_number`, `merged_at`, `is_merged`, `created_via`), plus `reporting.ticket_links` and `reporting.ticket_merges`, which contain no addresses. The Power BI rebuild (v1.4) keeps them.
+- **D219 — Merge, unmerge, split, clone and link are agent actions; AI and workflows get none of them** (Rule 8). Merging needs the new `tickets:merge` API scope; split, clone and link come with `tickets:write`. An MCP client can never run a merge, unmerge or split, whatever its scopes; it can only propose one for a person to approve.
+- **D220 — The `tsvector` column type moved to `lib/db/schema/columns.ts`**, and `ticket_merges` has its own schema file, because it points at both tickets and actions and the content schema already imports tickets.
+- **D221 — Adding or removing extra reply recipients is its own permission, `ticket.recipients`, which AI and workflows never get.** A recipient receives every later reply, so if `ticket.update` covered it, text injected into an email could get an outside address added and leak the conversation (Rule 8). Agents, admins and API keys with `tickets:write` have it.
+- **D222 — An agent approving, dismissing or choosing "Link instead" on a suggestion writes an `action_decided` event**, so the timeline shows who decided. It is separate from the runbook `approval_decided` event, which the evidence report reads.
+- **D223 — Split and clone tickets don't run "a ticket is created" workflows, like other tickets an agent opens** (D128). Otherwise the default acknowledgement would email the requester right next to the split notice, and a clone would email them by default. A background job runs the AI and the "field changed" workflows on the new ticket instead. Clone's "acknowledge" option sends the acknowledgement text directly. This differs from the spec's §6.4.
+
+### Recipients, threading and links
+- **D224 — Reply threading tries `In-Reply-To` first, then `References` newest first**, so after a split the ticket holding the newest message wins.
+- **D225 — Threading follows a merged ticket's pointer to its primary** for header, `[#n]` token and agent notification matches, and records `meta.redirectedFrom` on the message event. A notification sent about a merged ticket still verifies an agent's emailed reply on the primary.
+- **D226 — The closed-ticket rule runs after following the merge pointer.** A reply to a merged ticket lands on its primary, unless the primary is closed; then it opens a new ticket that points back to the primary.
+- **D227 — For the `[#n]` token, a merged ticket's participants are the people on both tickets**, and active extra recipients count everywhere; removed ones don't.
+- **D228 — Public replies go to the requester, the latest inbound To/Cc and the active extra recipients**, never to our own addresses, the requester twice, or anyone repeated. Removing a recipient sets `removed_at`; adding them again reuses the row.
+- **D229 — Recipients and hand-made links can't be changed on a merged ticket** (Conflict naming the primary). The Recipients panel is hidden on runbook tasks, which never email anyone.
+- **D230 — A `related` link is stored once and shown on both tickets**; adding it the other way round is a Conflict, and `duplicate_of` can't point both ways either.
+- **D231 — A link to a ticket you can't see is listed as "a ticket you can't see"**, with no number or subject, and you can't remove it.
+- **D232 — Every hand-made link, `parent_of` included, needs `ticket.link`** (it used to be `ticket.update`), so the AI and workflows can't link tickets.
+- **D233 — A "directed notice" is a system message with its own `in_reply_to` and a To line**: it goes only to the To addresses, threaded under that Message-ID, with no Cc. Merge notices use it, and split notices can too. Only system-written messages qualify, so verified agent email replies still go to the requester.
+
+### Reports and workflows
+- **D234 — Merged tickets count only where something really happened on them: SLA breaches, AI cost and merges.** Every other ticket metric leaves them out. An explicit "Is merged: no" filter drops those too; only the default keeps them.
+- **D235 — "Tickets merged" doesn't count a merge that a later unmerge undid**, so it never double-counts against "Tickets created". "Tickets split" counts tickets created by a split.
+- **D236 — One "Merged tickets" filter covers both the include toggle and "Is merged"** (left out, include, only, not merged), like "Is runbook task". It is stored inside the report's `filters` (`includeMerged`, `isMerged`), so saved reports, wallboards and the API get it with no new column.
+- **D241 — New CSV rows and columns go at the end**, so scripts that read exports by position keep working.
+- **D237 — "Link types" matches active links whichever end the ticket is on.** "Is merged" and "Link types" don't offer "changed to"; merges have their own trigger.
+- **D238 — The workflow engine runs no rules on a merged ticket**, as a safety net in case anything queues a "field changed" run for one.
+- **D239 — `{{merge.secondary_numbers}}` ("#102, #103") and `{{merge.count}}` exist only on the "Other tickets are merged into this one" trigger**, which runs on the primary after the merge commits.
+- **D240 — A set report filter shows a primary-coloured border and tint**, so active filters stand out from "Any …". From tablet width up, the filters sit on the same row as the date range.
+
+### Split and clone
+- **D242 — Runbook tickets, runbook tasks and merged tickets can't be split or cloned** (Conflict); a merged ticket's messages now live on its primary. Closed tickets can't be split but can be cloned.
+- **D243 — A split or clone of a confidential ticket is confidential too**, and the agent is added to it if they'd otherwise lose sight of it.
+- **D244 — Split moves message rows and their files, so email threading follows them.** The first message can't move, at least one message must stay, and a reply still waiting to send can't move. "Also move later messages from this sender" matches by user, else by address.
+- **D245 — A split excerpt must appear word for word in the message (whitespace ignored)**, so the new ticket quotes the requester's own words (Rule 9). The copy keeps the source's author, direction and visibility, and has no Message-ID.
+- **D246 — Split copies the ticked fields (all by default), dependent dropdowns as whole chains, and skips archived fields.** The new ticket is `open` if it holds a public agent reply, else `new`; its SLA starts fresh. The default subject is "Split from #n: <subject>".
+- **D247 — A split notice or clone acknowledgement is sent only because an agent chose to send it, so the 3-an-hour cap on automatic replies doesn't apply.** It never goes to no-reply or our own addresses and never counts as a first response. An excerpt's notice threads under the source email and goes only to the requester.
+- **D248 — After a split or clone, a background job runs the AI on the new ticket, then "field changed" workflows once.** The split original only gets a new summary and runs no workflows.
+- **D249 — Clone's "acknowledge" uses the "Acknowledge new requests" rule's text even when the rule is off**, and the built-in text if the rule was deleted.
+- **D250 — Clone copies file bytes under new keys, never sharing a blob key**, so cleaning one ticket's files can't break another's. Up to 25 MB is copied right after the request; anything bigger goes to idempotent `attachments.copy` jobs drained by the sweep. A file stays undownloadable until its bytes arrive. Inline images in a cloned description point at the copies.
+- **D251 — Clone adds extra recipients and people through the same helpers as everywhere else**, so the usual events and "you were added" emails apply.
+
+### AI suggestions (the AI suggests, a person decides)
+- **D252 — Duplicate candidates must be open, not merged, not confidential, not part of a runbook, older than the new ticket, and in the new ticket's department or one below it.** So another department's or a confidential ticket's text never reaches the model, and each pair is suggested once, from the newer side.
+- **D253 — The "related" step runs after the summary** (it searches subject and summary). With no candidates it records a database-only run with zero tokens and makes no model call.
+- **D254 — Same-domain matching ignores personal mailbox domains** (gmail.com and similar), and search words are joined with "or" (at most 12), because `websearch_to_tsquery`'s default "and" almost never matches.
+- **D255 — A pair is never suggested again once it has a suggestion, a dismissal or an active link** (`split_from` and `cloned_from` included), so a split ticket is never offered back for merging. One merge suggestion per pair, with the older ticket as primary; "Link instead" adds a `related` link.
+- **D256 — No auto-send on split or cloned tickets, or while a strong duplicate suggestion is open**; the AI drafts instead and says why. The duplicate check reads the database at send time, so it also holds on a retry.
+- **D257 — A split excerpt is checked in code: an exact substring first, then the same words with different line breaks, always storing the email's own text.** Split suggestions come only from the full pipeline on a new ticket, not from triage a workflow runs.
+- **D258 — An approved AI split copies department, tags, priority and assignee, but not category or custom fields**, which triage fills on the new ticket.
+- **D259 — Seeing and acting on suggestions needs `actions.approve`; the AI gets no new permissions** (Rule 8). Approvals run the real merge, split or link as the approving person. A Conflict or validation error marks the suggestion failed; other errors leave it open to retry.
+- **D260 — Suggestions are hidden on closed, merged and runbook tickets, and when the other ticket is closed, merged or outside your access.** The banner shows one at a time, newest first; one email's several requests share one banner.
+- **D261 — The suggestion switches and threshold live under their own settings key, `aiSuggestions`** (duplicates on, splits on, threshold 0.75 by default), because saving AI settings rebuilds the `ai` object. Changes are checked with zod and audited in `admin_events`.
+- **D262 — The timeline describes suggestions in plain sentences**: what the duplicate check found, what was suggested, and who approved, dismissed or linked instead.
+
+### Merge and unmerge
+- **D263 — Runbook tickets and tasks can't be merged, and a confidential ticket can't be merged into one that isn't confidential** (Conflict), so a merge never widens who can see a confidential conversation.
+- **D264 — A merge is refused while a reply on a merged ticket is still sending**, so no email goes out from a ticket mid-move.
+- **D265 — A merged ticket's SLA pause stays open while it is merged**, so an unmerge counts the merged time as paused instead of as breach time.
+- **D266 — Merge notices are directed notices** (D233): sent only to that requester, in their own email thread. A requester who was never emailed gets no notice, and the merge says so in its warnings.
+- **D267 — A merged ticket is read-only in the service layer too**: update, reply and note throw Conflict, not just the hidden buttons.
+- **D268 — Unmerge restores status, AI state and assignee directly, but puts a field back only if nobody changed it since and the whole merge group is undone.** A status that would fail the "required to resolve" check stays as it is and is reported. Messages the requester sent after the merge stay on the primary, and the dialog lists them.
+- **D269 — Tags, recipients and people that a merge added leave on unmerge only if no other merged ticket brought them and they haven't acted since.** People a merge adds get no "you were added" email; the merge event lists them.
+- **D270 — After a merge, the summary refresh runs right after the request and the "Other tickets are merged into this one" workflows run once per merge group** (idempotency key `workflows:merge:<groupId>`). The primary's assignee is emailed only if they're still assigned and didn't do the merge themselves.
+- **D271 — Merge chains are flattened, so every merged ticket points at the current primary**; unmerging a ticket in the middle points its own merged tickets back at it.
+- **D272 — Every transaction that writes to a ticket locks the ticket row first, with `FOR NO KEY UPDATE`** (`lib/services/ticket-lock.ts`). Inserting a message or event takes a key-share lock on the ticket, and a later `FOR UPDATE` conflicted with it, so a quick follow-up email arriving while the ticket's own workflows ran could deadlock. `FOR NO KEY UPDATE` still makes writers take turns but doesn't conflict with those inserts. A DB test runs both in parallel for several rounds.
+- **D273 — Email intake re-checks the merge pointer after locking the ticket**, so a reply that raced with a merge still lands on the primary.

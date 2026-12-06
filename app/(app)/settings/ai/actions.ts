@@ -7,11 +7,14 @@ import { revalidatePath } from "next/cache";
 import { getCurrentActor } from "@/lib/auth/session";
 import { AppError, ValidationFailed } from "@/lib/errors";
 import * as ai from "@/lib/services/ai";
+import * as suggestionSettings from "@/lib/services/suggestion-settings";
 
 export type AiFormState = {
   error: string | null;
   issues: Record<string, string>;
   saved: ai.AiSettingsView | null;
+  /** The suggestion settings as saved (Settings > AI only; the setup wizard doesn't show them). */
+  savedSuggestions?: suggestionSettings.SuggestionSettingsView | null;
 };
 
 function readPrices(form: FormData): Record<string, { input: number; output: number }> {
@@ -42,8 +45,16 @@ export async function saveAiSettingsAction(_prev: AiFormState, form: FormData): 
       routeToTeam: form.get("routeToTeam") === "on",
       prices: readPrices(form),
     });
+    // The suggestion switches are their own setting, saved only when the form showed them.
+    const savedSuggestions = form.has("suggestionsShown")
+      ? await suggestionSettings.saveSuggestionSettings(actor, {
+          suggestDuplicates: form.get("suggestDuplicates") === "on",
+          suggestSplits: form.get("suggestSplits") === "on",
+          mergeThreshold: Number(form.get("mergeThreshold") ?? 0.75),
+        })
+      : null;
     revalidatePath("/settings/ai");
-    return { error: null, issues: {}, saved };
+    return { error: null, issues: {}, saved, savedSuggestions };
   } catch (err) {
     if (err instanceof ValidationFailed) return { error: "Check the highlighted fields.", issues: err.issues, saved: null };
     if (err instanceof AppError) return { error: err.message, issues: {}, saved: null };

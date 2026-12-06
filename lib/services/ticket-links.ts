@@ -1,9 +1,11 @@
 // Typed links between two tickets (ticket_links).
 //
-// Today one type is used: a runbook ticket is `parent_of` each of its task
-// tickets (lib/services/runbooks.ts). Merge, split and clone (v1.3) add their
-// own types to the same table; the type list is a code constant
-// (TICKET_LINK_TYPES), so a new type is not a migration.
+// A runbook ticket is `parent_of` each of its task tickets
+// (lib/services/runbooks.ts). Agents link tickets by hand as `related` or
+// `duplicate_of` (a lighter step than merging: both stay open). Merge, split
+// and clone add their own types, which only those operations create and
+// remove. The type list is a code constant (TICKET_LINK_TYPES), so a new
+// type is not a migration.
 //
 // Links are never deleted: removing one sets removed_at. Adding or removing a
 // link writes an event on both tickets (Rule 6), so each ticket's timeline
@@ -23,11 +25,12 @@ import { Conflict, NotFound, ValidationFailed } from "@/lib/errors";
 import { writeTicketEvent } from "@/lib/events/write-ticket-event";
 import type { DbOrTx, Tx } from "./messages";
 import { parseInput } from "./shared";
+import { linkLabel } from "./ticket-links-labels";
 
 export type TicketLinkType = (typeof TICKET_LINK_TYPES)[number];
 
-/** Types a person may add or remove by hand. v1.3 adds duplicate_of and related. */
-export const MANUAL_LINK_TYPES = ["parent_of"] as const satisfies readonly TicketLinkType[];
+/** Types a person may add or remove by hand. */
+export const MANUAL_LINK_TYPES = ["related", "duplicate_of", "parent_of"] as const satisfies readonly TicketLinkType[];
 
 /** Types only their own operation creates or removes (merge, split, clone). */
 export const SYSTEM_LINK_TYPES = ["merged_into", "split_from", "cloned_from"] as const satisfies readonly TicketLinkType[];
@@ -45,9 +48,16 @@ export type TicketLinkDto = {
   type: TicketLinkType;
   /** "outgoing": this ticket is the source (this ticket is parent_of the other). */
   direction: "outgoing" | "incoming";
-  other: { number: number; subject: string; status: string };
+  /** How the link reads from this ticket, e.g. "Duplicate of" or "Split off". */
+  label: string;
+  /**
+   * The ticket at the other end, or null when this actor can't see it (it is
+   * in another department). The panel shows "a ticket you can't see": the
+   * link is real, but its number and subject are not this actor's to read.
+   */
+  other: { number: number; subject: string; status: string; merged: boolean } | null;
   createdAt: string;
-  /** False for links only their own operation may remove (system types, a runbook's tasks). */
+  /** False for links only their own operation may remove (system types, a runbook's tasks, hidden tickets). */
   removable: boolean;
 };
 
@@ -62,6 +72,7 @@ const ticketAccessColumns = {
   teamId: tickets.teamId,
   assigneeId: tickets.assigneeId,
   confidential: tickets.confidential,
+  mergedIntoId: tickets.mergedIntoId,
 };
 
 /** The ticket, if this actor may see and work it (NotFound otherwise). */
@@ -109,7 +120,7 @@ export async function listLinks(actor: Actor, input: z.input<typeof ListLinksInp
       sourceId: ticketLinks.sourceId,
       meta: ticketLinks.meta,
       createdAt: ticketLinks.createdAt,
-      other: { id: other.id, number: other.number, subject: other.subject, status: other.status },
+      other: { id: other.id, number: other.number, subject: other.subject, status: other.status, mergedIntoId: other.mergedIntoId },
     })
     .from(ticketLinks)
     .innerJoin(other, or(and(eq(ticketLinks.sourceId, ticket.id), eq(other.id, ticketLinks.targetId)), and(eq(ticketLinks.targetId, ticket.id), eq(other.id, ticketLinks.sourceId))))
@@ -121,25 +132,33 @@ export async function listLinks(actor: Actor, input: z.input<typeof ListLinksInp
   const visible = otherIds.length
     ? new Set((await db.select({ id: tickets.id }).from(tickets).where(and(inArray(tickets.id, otherIds), ticketAccessWhere(actor)))).map((r) => r.id))
     : new Set<string>();
-  const out: TicketLinkDto[] = [];
-  for (const r of rows) {
-    if (!visible.has(r.other.id)) continue;
-    out.push({
+  return rows.map((r) => {
+    const direction = r.sourceId === ticket.id ? "outgoing" : "incoming";
+    const seen = visible.has(r.other.id);
+    return {
       id: r.id,
       type: r.type,
-      direction: r.sourceId === ticket.id ? "outgoing" : "incoming",
-      other: { number: r.other.number, subject: r.other.subject, status: r.other.status },
+      direction,
+      label: linkLabel(r.type, direction),
+      other: seen ? { number: r.other.number, subject: r.other.subject, status: r.other.status, merged: r.other.mergedIntoId !== null } : null,
       createdAt: r.createdAt.toISOString(),
-      removable: isRemovable(r.type, r.meta),
-    });
-  }
-  return out;
+      // Removing changes the other ticket too, so it needs to be visible.
+      removable: seen && isRemovable(r.type, r.meta),
+    };
+  });
 }
 
 function isRemovable(type: TicketLinkType, meta: Record<string, unknown>): boolean {
   if ((SYSTEM_LINK_TYPES as readonly string[]).includes(type)) return false;
   // A runbook's task stays linked to it; cancelling the runbook is the way out.
   return !meta.runbookId;
+}
+
+/** A merged ticket is closed and its conversation lives on the primary: link that one instead. */
+async function assertNotMerged(db: DbOrTx, ticket: { number: number; mergedIntoId: string | null }) {
+  if (!ticket.mergedIntoId) return;
+  const [primary] = await db.select({ number: tickets.number }).from(tickets).where(eq(tickets.id, ticket.mergedIntoId));
+  throw new Conflict(`Ticket #${ticket.number} was merged into #${primary?.number ?? "another ticket"}; link that ticket instead`);
 }
 
 /** Link this ticket to another by hand (this ticket is the source). */
@@ -149,14 +168,25 @@ export async function addLink(actor: Actor, input: z.input<typeof AddLinkInput>)
   return db.transaction(async (tx) => {
     const source = await workableTicket(tx, actor, data.number);
     const target = await workableTicket(tx, actor, data.otherNumber);
-    assertCan(actor, "ticket.update", { requesterId: source.requesterId });
-    assertCan(actor, "ticket.update", { requesterId: target.requesterId });
-    // The same pair the other way round would make each the parent of the other.
+    assertCan(actor, "ticket.link", { requesterId: source.requesterId });
+    assertCan(actor, "ticket.link", { requesterId: target.requesterId });
+    if (source.id === target.id) throw new ValidationFailed({ otherNumber: "A ticket can't be linked to itself" });
+    await assertNotMerged(tx, source);
+    await assertNotMerged(tx, target);
+    // The same pair the other way round: each the parent (or duplicate) of
+    // the other makes no sense, and "related" reads the same both ways, so
+    // it is stored once.
     const [reverse] = await tx
       .select({ id: ticketLinks.id })
       .from(ticketLinks)
       .where(and(eq(ticketLinks.sourceId, target.id), eq(ticketLinks.targetId, source.id), eq(ticketLinks.type, data.type), isNull(ticketLinks.removedAt)));
-    if (reverse) throw new Conflict(`Ticket #${target.number} is already linked to #${source.number} the other way`);
+    if (reverse) {
+      throw new Conflict(
+        data.type === "related"
+          ? `Ticket #${source.number} is already related to #${target.number}`
+          : `Ticket #${target.number} is already linked to #${source.number} the other way`,
+      );
+    }
     const id = await addLinkInTx(tx, actor, { source, target, type: data.type });
     if (!id) throw new Conflict(`Ticket #${source.number} is already linked to #${target.number}`);
     return { id };
@@ -169,7 +199,7 @@ export async function removeLink(actor: Actor, input: z.input<typeof RemoveLinkI
   const db = getDb();
   return db.transaction(async (tx) => {
     const ticket = await workableTicket(tx, actor, data.number);
-    assertCan(actor, "ticket.update", { requesterId: ticket.requesterId });
+    assertCan(actor, "ticket.link", { requesterId: ticket.requesterId });
     const [link] = await tx
       .select()
       .from(ticketLinks)

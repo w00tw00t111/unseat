@@ -55,6 +55,16 @@ export const TICKET_EVENT_TYPES = [
   // Ticket links (parent_of now; merge, split and clone in v1.3)
   "link_added",
   "link_removed",
+  // Merge, split and clone (v1.3)
+  "merged",
+  "merged_into",
+  "unmerged",
+  "split",
+  "cloned",
+  "recipient_added",
+  "recipient_removed",
+  // Someone approved, dismissed or linked instead of a suggested change (actions row)
+  "action_decided",
 ] as const;
 
 export const ADMIN_EVENT_ENTITIES = [
@@ -94,7 +104,7 @@ export const AI_RUN_STATUSES = ["ok", "error", "skipped"] as const;
 
 export const ACTION_PROPOSERS = ["ai", "agent"] as const;
 export const ACTION_STATUSES = ["proposed", "approved", "rejected", "executed", "failed"] as const;
-export const ACTION_TYPES = ["send_kb_article", "approval"] as const;
+export const ACTION_TYPES = ["send_kb_article", "approval", "merge_tickets", "split_ticket", "link_tickets"] as const;
 
 export const WORKFLOW_TRIGGERS = [
   "ticket.created",
@@ -109,6 +119,7 @@ export const WORKFLOW_TRIGGERS = [
   "runbook.ready",
   "runbook.at_risk",
   "runbook.completed",
+  "ticket.merged",
 ] as const;
 
 export const JOB_STATUSES = ["pending", "running", "done", "failed"] as const;
@@ -122,6 +133,7 @@ export const NOTIFICATION_TYPES = [
   "runbook_task",
   "runbook_task_overdue",
   "runbook_at_risk",
+  "ticket_merged",
 ] as const;
 
 // Saved reports and dashboards: private to their creator, or shared with everyone by an admin.
@@ -134,6 +146,9 @@ export const TICKET_ORIGINS = ["email", "agent", "api", "split", "clone", "runbo
 // Typed relationships between two tickets (ticket_links.type). A code
 // constant, so adding a type is not a migration. parent_of links a runbook
 // to its tasks; the rest arrive with merge, split and clone (v1.3).
+// Why someone is on a ticket's extra reply list (ticket_recipients).
+export const TICKET_RECIPIENT_REASONS = ["merge", "agent"] as const;
+
 export const TICKET_LINK_TYPES = ["parent_of", "merged_into", "split_from", "cloned_from", "duplicate_of", "related"] as const;
 
 // HR Runbooks (v1.2).

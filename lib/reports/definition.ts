@@ -33,6 +33,10 @@ export const FieldFiltersInput = z.object({
   confidential: z.boolean().optional(),
   /** A task's due time: past due and still open, set, or not set. */
   due: z.enum(["overdue", "set", "none"]).optional(),
+  /** Count merged tickets (duplicates) too; off by default, so they don't inflate volume. */
+  includeMerged: z.boolean().optional(),
+  /** Only merged tickets (true) or only tickets that aren't (false). */
+  isMerged: z.boolean().optional(),
 });
 
 export const RANGE_PRESETS = [

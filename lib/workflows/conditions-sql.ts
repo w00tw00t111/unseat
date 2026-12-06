@@ -19,7 +19,7 @@
 // into the SQL.
 
 import { sql, type AnyColumn, type SQL } from "drizzle-orm";
-import { runbooks, tickets, users } from "@/lib/db/schema";
+import { runbooks, ticketLinks, tickets, users } from "@/lib/db/schema";
 import {
   resolveTokens,
   teamChain,
@@ -82,6 +82,7 @@ type Source =
   | { kind: "time"; expr: SQL } // timestamptz column, cut to milliseconds like a JS Date
   | { kind: "bool"; expr: SQL } // boolean column, never NULL
   | { kind: "tags" } // tickets.tags
+  | { kind: "links" } // the types of the ticket's active links (ticket_links), held to their values by the app
   | { kind: "custom"; key: string }; // tickets.custom -> key, any JSON
 
 function builtinSource(field: string, now: Date): Source | null {
@@ -146,6 +147,10 @@ function builtinSource(field: string, now: Date): Source | null {
       return { kind: "bool", expr: sql`${tickets.confidential}` };
     case "due_at":
       return time(tickets.dueAt);
+    case "is_merged":
+      return { kind: "bool", expr: sql`(${tickets.mergedIntoId} is not null)` };
+    case "link_type":
+      return { kind: "links" };
     default:
       return null;
   }
@@ -195,6 +200,13 @@ function plainString(v: SQL): SQL {
 // The ticket's value, per type
 // ---------------------------------------------------------------------------
 
+/**
+ * The distinct types of the ticket's active links, at either end of the link,
+ * as loadTicketFacts reads them. Types are code constants, already lower-case.
+ */
+const linkTypes = sql`array(select distinct ${ticketLinks.type} from ${ticketLinks}
+  where (${ticketLinks.sourceId} = ${tickets.id} or ${ticketLinks.targetId} = ${tickets.id}) and ${ticketLinks.removedAt} is null)`;
+
 /** toText of the value, or NULL. */
 function textOf(source: Source): SQL {
   switch (source.kind) {
@@ -207,6 +219,7 @@ function textOf(source: Source): SQL {
     case "bool":
       return sql`(case when ${source.expr} then 'true' else 'false' end)`;
     case "tags":
+    case "links":
     case "time":
     case "missing":
       // A list has no text (toText), and dates are compared with dayOf and timeMsOf.
@@ -290,6 +303,8 @@ function listOf(source: Source): SQL {
   switch (source.kind) {
     case "tags":
       return sql`array(select n from (select ${norm(sql`t`)} as n from unnest(${tickets.tags}) as t) as s where n is not null)`;
+    case "links":
+      return linkTypes;
     case "custom": {
       const v = raw(source.key);
       return sql`(case when jsonb_typeof(${v}) = 'array' then
@@ -319,6 +334,8 @@ function emptyOf(source: Source): SQL {
       return FALSE;
     case "tags":
       return sql`(cardinality(${tickets.tags}) = 0)`;
+    case "links":
+      return sql`(cardinality(${linkTypes}) = 0)`;
     case "custom": {
       const v = raw(source.key);
       return sql`(${v} is null or jsonb_typeof(${v}) = 'null'

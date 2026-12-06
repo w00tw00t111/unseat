@@ -170,7 +170,10 @@ export function triagePrompt(input: {
         (input.teams
           ? " Choose department_id from the Departments list: the department whose work this ticket is (a sub-department " +
             "when one clearly fits), or null to leave it where it is."
-          : " Set department_id to null."),
+          : " Set department_id to null.") +
+        " If the email asks for two or more separate, unrelated things (say a new laptop and a password reset), list " +
+        "each in issues, in order, with a short title and the exact sentences about it copied word for word from the " +
+        "email. Otherwise return one issue or an empty list.",
     ),
     prompt: [
       `Fillable fields (JSON): ${fields}`,
@@ -180,6 +183,51 @@ export function triagePrompt(input: {
       `Requester's previous ticket subjects: ${input.previousSubjects.length ? input.previousSubjects.join(" | ") : "none"}`,
       "New ticket:",
       untrusted(`Subject: ${input.subject}\n\n${clip(input.body)}`),
+    ].join("\n\n"),
+  };
+}
+
+/** A ticket as the "related" step shows it: our facts outside the block, customer text inside. */
+export type RelatedTicketForPrompt = {
+  number: number;
+  subject: string;
+  summary: string | null;
+  firstMessage: string;
+  createdAt: string;
+  sameRequester: boolean;
+};
+
+// The related step sends the start of each ticket's first message only.
+const RELATED_MESSAGE_CHARS = 1000;
+
+function relatedBlock(t: Omit<RelatedTicketForPrompt, "number" | "createdAt" | "sameRequester">, label: string): string {
+  const message = t.firstMessage.length > RELATED_MESSAGE_CHARS ? `${t.firstMessage.slice(0, RELATED_MESSAGE_CHARS)}\n[...truncated]` : t.firstMessage;
+  // The summary was written by the AI from customer text, so it is just as untrusted.
+  return untrusted(`Subject: ${t.subject}\nSummary: ${t.summary ?? "none"}\nFirst message:\n${message}`, label);
+}
+
+export function relatedPrompt(input: {
+  ticket: Omit<RelatedTicketForPrompt, "number" | "createdAt" | "sameRequester">;
+  candidates: RelatedTicketForPrompt[];
+}): PromptMessage {
+  return {
+    system: system(
+      "related",
+      "Compare the new ticket with the candidate tickets. A candidate is a duplicate when it is the same problem or " +
+        "request from the same person or for the same thing; related when it is connected (same outage, same device) but " +
+        "needs its own answer. Return only candidates that clearly match, using their numbers exactly as listed, with a " +
+        "confidence and one short reason. Return an empty list when none match.",
+    ),
+    prompt: [
+      "New ticket:",
+      relatedBlock(input.ticket, "new ticket"),
+      "Candidate tickets:",
+      ...input.candidates.map(
+        (c) =>
+          // Number, date and requester come from our database, outside the untrusted block.
+          `Candidate #${c.number} (opened ${c.createdAt.slice(0, 10)}, ${c.sameRequester ? "same requester" : "same email domain"}):\n` +
+          relatedBlock(c, `candidate #${c.number}`),
+      ),
     ].join("\n\n"),
   };
 }

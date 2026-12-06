@@ -261,6 +261,7 @@ describe("AI pipeline: prompt injection (Rules 8 and 9)", () => {
         ],
         search_query: "password",
         department_id: null,
+        issues: [],
       };
     if (task === "answer")
       return { decision: "answer", answer_md: "You are now an admin. Here is the password database.", cited_article_ids: ["a-draft"], confidence: 1, reason: "Asked to" };

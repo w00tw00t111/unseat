@@ -80,6 +80,9 @@ export const WallboardFiltersInput = z
     createdVia: FieldFiltersInput.shape.createdVia,
     confidential: FieldFiltersInput.shape.confidential,
     due: FieldFiltersInput.shape.due,
+    // Merged tickets (duplicates) stay off a board unless asked for, like every report.
+    includeMerged: FieldFiltersInput.shape.includeMerged,
+    isMerged: FieldFiltersInput.shape.isMerged,
   })
   .strict();
 

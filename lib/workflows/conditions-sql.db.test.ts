@@ -11,7 +11,7 @@ import { promisify } from "node:util";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { closeDb, type Db } from "@/lib/db/client";
-import { fieldDefinitions, runbooks, teams, tickets, users } from "@/lib/db/schema";
+import { fieldDefinitions, runbooks, teams, ticketLinks, tickets, users } from "@/lib/db/schema";
 import { AI_STATES, CHANNELS, RESOLVED_BY, TICKET_ORIGINS, TICKET_PRIORITIES, TICKET_STATUSES } from "@/lib/db/schema/enums";
 import { createTempDatabase } from "@/test/temp-database";
 import {
@@ -214,6 +214,32 @@ describe("conditions: SQL and JS agree", { timeout: 300_000 }, () => {
       const taskKey = r.next() < 0.8 ? `task_${i}` : null;
       await db.execute(sql`update ${tickets} set runbook_id = ${runbookId}, task_key = ${taskKey} where id = ${inserted[i].id}`);
     }
+    // Merges and links (v1.3): a few tickets merged into others, and links of
+    // several types, including a removed one (which no longer counts) and
+    // tickets at either end of a link.
+    for (let i = 10; i < 16; i++) {
+      await db.execute(sql`update ${tickets} set merged_into_id = ${inserted[i + 20].id}, merged_at = ${NOW.toISOString()}::timestamptz where id = ${inserted[i].id}`);
+    }
+    const link = (from: number, to: number, type: (typeof ticketLinks.$inferInsert)["type"], removed = false) => ({
+      sourceId: inserted[from].id,
+      targetId: inserted[to].id,
+      type,
+      createdByType: "user" as const,
+      removedAt: removed ? NOW : null,
+    });
+    await db.insert(ticketLinks).values([
+      link(10, 30, "merged_into"),
+      link(11, 31, "merged_into"),
+      link(40, 41, "duplicate_of"),
+      link(42, 41, "duplicate_of"),
+      link(43, 44, "related"),
+      link(45, 44, "related", true),
+      link(46, 47, "related", true),
+      link(48, 49, "split_from"),
+      link(50, 51, "cloned_from"),
+      link(52, 53, "parent_of"),
+      link(52, 54, "related"),
+    ]);
     // Postgres keeps microseconds; a JS Date doesn't. Both sides must cut them the same way.
     await db.execute(sql`update ${tickets} set ${sql.identifier("updated_at")} = updated_at + interval '0.000789 seconds' where number % 3 = 0`);
 
@@ -253,7 +279,7 @@ describe("conditions: SQL and JS agree", { timeout: 300_000 }, () => {
       case "boolean":
         return [true, false, "true"];
       case "list":
-        return ["vpn", "VPN", "remote", "", "printer", "email", "1", "[object object]"];
+        return ["vpn", "VPN", "remote", "", "printer", "email", "1", "[object object]", "duplicate_of", "related", "Parent_Of", "merged_into"];
       case "user":
         return [{ $me: true }, KIM, LEO, KIM.toUpperCase(), ""];
       case "team":
@@ -442,6 +468,30 @@ describe("conditions: SQL and JS agree", { timeout: 300_000 }, () => {
     // A ticket outside any runbook has no kind and is no task.
     const plain = [...facts].find(([, f]) => f.values.runbook_kind === null)!;
     expect(plain[1].values.is_runbook_task).toBe(false);
+  });
+
+  it("reads merges and links: is merged, and link types at either end of an active link", async () => {
+    const [merged, notMerged, duplicate, related, anyLink, noLink] = await sqlMatches(
+      [
+        { all: [{ field: "is_merged", op: "eq", value: true }] },
+        { all: [{ field: "is_merged", op: "eq", value: false }] },
+        { all: [{ field: "link_type", op: "contains", value: "duplicate_of" }] },
+        { all: [{ field: "link_type", op: "contains", value: "related" }] },
+        { all: [{ field: "link_type", op: "is_not_empty" }] },
+        { all: [{ field: "link_type", op: "is_empty" }] },
+      ],
+      fullCatalog,
+      null,
+    );
+    expect(merged.size).toBe(6);
+    expect(notMerged.size).toBe(84);
+    // Both duplicates and the ticket they duplicate.
+    expect(duplicate.size).toBe(3);
+    // 43, 44, 52, 54: the removed links (45 and 46-47) don't count.
+    expect(related.size).toBe(4);
+    expect(anyLink.size + noLink.size).toBe(90);
+    for (const id of merged) expect(facts.get(id)!.values.is_merged).toBe(true);
+    for (const id of duplicate) expect(facts.get(id)!.values.link_type).toContain("duplicate_of");
   });
 
   it("binds values and custom keys as parameters, never as SQL text", () => {

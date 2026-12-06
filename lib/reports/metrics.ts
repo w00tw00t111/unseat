@@ -9,9 +9,18 @@
 // the median and the 90th percentile, never only as an average, because a few
 // very slow tickets make an average look worse (or better) than most
 // customers' experience.
+//
+// Merged tickets (v1.3): a ticket merged into another one is a duplicate, not
+// a separate issue, so every per-ticket metric leaves out tickets with
+// merged_into_id set, unless the "Include merged tickets" filter is on (or
+// "Is merged" asks for them). Counts of things that really happened on a
+// ticket before it was merged (SLA breaches, AI cost, the merges themselves)
+// keep them. Split and cloned tickets are real new issues and always count.
 
 export type MetricId =
   | "tickets_created"
+  | "tickets_merged"
+  | "tickets_split"
   | "tickets_resolved"
   | "tickets_open"
   | "ai_resolved"
@@ -46,7 +55,20 @@ export const METRICS: Record<MetricId, MetricDefinition> = {
   tickets_created: {
     id: "tickets_created",
     label: "Tickets created",
-    definition: "Count of tickets whose \"created\" event is in range.",
+    definition: "Count of tickets whose \"created\" event is in range, leaving out tickets merged into another one. Split and cloned tickets count.",
+    rangeAppliesTo: "created event",
+  },
+  tickets_merged: {
+    id: "tickets_merged",
+    label: "Tickets merged",
+    definition:
+      "Count of \"merged_into\" events in range: duplicates combined into another ticket, which Tickets created leaves out. A merge that was undone later (an \"unmerged\" event after it) doesn't count. Counted even with Include merged tickets off.",
+    rangeAppliesTo: "merged_into event",
+  },
+  tickets_split: {
+    id: "tickets_split",
+    label: "Tickets split",
+    definition: "Tickets with created_via = split whose \"created\" event is in range (also counted in Tickets created).",
     rangeAppliesTo: "created event",
   },
   tickets_resolved: {
@@ -111,27 +133,28 @@ export const METRICS: Record<MetricId, MetricDefinition> = {
     id: "ai_cost",
     label: "AI cost",
     definition:
-      "Sum of tokens times the price per million tokens set for each model in Settings > AI, over AI runs in range. Models without a price are listed but not added to the total.",
+      "Sum of tokens times the price per million tokens set for each model in Settings > AI, over AI runs in range (merged tickets included: the money was spent). Models without a price are listed but not added to the total.",
     rangeAppliesTo: "AI run time",
   },
   sla_first_response_compliance: {
     id: "sla_first_response_compliance",
     label: "First response SLA",
     definition:
-      "Tickets with a first response target whose first response came on or before first_response_due_at, divided by tickets with that target that have responded or whose due time has passed.",
+      "Tickets with a first response target whose first response came on or before first_response_due_at, divided by tickets with that target that have responded or whose due time has passed. Merged tickets are left out of both.",
     rangeAppliesTo: "the earlier of first_response_at and first_response_due_at",
   },
   sla_resolution_compliance: {
     id: "sla_resolution_compliance",
     label: "Resolution SLA",
     definition:
-      "Tickets with a resolution target resolved on or before resolution_due_at (current cycle), divided by tickets with that target that are resolved or whose due time has passed.",
+      "Tickets with a resolution target resolved on or before resolution_due_at (current cycle), divided by tickets with that target that are resolved or whose due time has passed. Merged tickets are left out of both.",
     rangeAppliesTo: "the earlier of resolved_at and resolution_due_at",
   },
   sla_breaches: {
     id: "sla_breaches",
     label: "SLA breaches",
-    definition: "Count of \"sla_breached\" events in range (first response and resolution, every cycle).",
+    definition:
+      "Count of \"sla_breached\" events in range (first response and resolution, every cycle), including breaches on a ticket before it was merged into another one.",
     rangeAppliesTo: "sla_breached event",
   },
 

@@ -37,11 +37,12 @@ import { replyMessageId } from "@/lib/email/message-id";
 import { writeTicketEvent } from "@/lib/events/write-ticket-event";
 import { chainIssues, clearInvalidChildren } from "@/lib/fields/chain";
 import { buildCustomFieldSchema, missingRequiredToResolve, type FieldDefForSchema } from "@/lib/fields/schema";
-import { Forbidden, NotFound, ValidationFailed } from "@/lib/errors";
+import { Conflict, Forbidden, NotFound, ValidationFailed } from "@/lib/errors";
 import { runTicketJobs } from "./intake";
 import { getSupportSender, queueEmailSend, type DbOrTx, type Tx } from "./messages";
 import { queueAgentNotification } from "./notifications";
 import { syncSla } from "./sla-engine";
+import { lockTicketForUpdate } from "./ticket-lock";
 import { startingTeamId, userCanSeeTicket } from "./ticket-teams";
 import { addCollaboratorsInTx } from "./collaborators";
 import { findMentions } from "@/lib/tickets/mentions";
@@ -85,6 +86,8 @@ export type TicketDto = {
   updatedAt: string;
   /** SLA clocks computed at read time (never written on read). */
   sla: SlaStateDto;
+  /** Merged into another ticket (v1.3): closed, with its conversation on that ticket. */
+  merged: boolean;
 };
 
 /** A ticket plus the AI draft waiting for the agent, if any. */
@@ -274,6 +277,7 @@ const ticketColumns = {
   teamId: tickets.teamId,
   teamName: ticketTeams.name,
   runbookId: tickets.runbookId,
+  mergedIntoId: tickets.mergedIntoId,
 };
 
 type TicketRow = {
@@ -314,6 +318,7 @@ function toDto(row: TicketRow, now: Date = new Date()): TicketDto {
     // Runbook tickets and tasks have no SLA: never show a countdown, even
     // on a row that picked one up before syncSla started clearing them.
     sla: slaState(row.runbookId ? { ...row, ...NO_SLA } : row, now),
+    merged: row.mergedIntoId !== null,
   };
 }
 
@@ -347,6 +352,14 @@ async function loadTicket(db: DbOrTx, actor: Actor, number: number): Promise<Tic
   assertCan(actor, "ticket.read", { requesterId: row.requesterId });
   await assertTicketVisible(actor, row, db, missing);
   return row;
+}
+
+/**
+ * A merged ticket is read-only: its conversation lives on the ticket it was
+ * merged into, so changes, replies and notes go there. Unmerge undoes it.
+ */
+function assertNotMerged(row: TicketRow): void {
+  if (row.mergedIntoId) throw new Conflict(`Ticket #${row.number} is merged into another ticket. Work on that one, or unmerge this first.`);
 }
 
 /** Active custom ticket fields, in display order. */
@@ -813,20 +826,26 @@ export async function create(actor: Actor, input: z.input<typeof CreateTicketInp
  * so a rule's run, its changes and its events commit or roll back together).
  * Everything here stays inside it: emails and jobs are only queued, never
  * run, until the caller commits.
+ *
+ * `options.eventMeta` is added to every event this change writes, so a
+ * merge's field changes say `via: "merge"` on the timeline and in reports.
  */
 export async function update(
   actor: Actor,
   input: z.input<typeof UpdateTicketInput>,
   db: DbOrTx = getDb(),
+  options: { eventMeta?: Record<string, unknown> } = {},
 ): Promise<TicketDto & { visible: boolean }> {
   const data = parseInput(UpdateTicketInput, input);
 
   await db.transaction(async (tx) => {
     // Lock the row so two agents changing the same ticket at once can't
     // both read the old values and write conflicting events.
-    const [locked] = await tx.select({ id: tickets.id }).from(tickets).where(eq(tickets.number, data.number)).for("update");
+    // (FOR NO KEY UPDATE: see lib/services/ticket-lock.ts.)
+    const [locked] = await tx.select({ id: tickets.id }).from(tickets).where(eq(tickets.number, data.number)).for("no key update");
     if (!locked) throw new NotFound(`Ticket #${data.number} not found`);
     const current = await loadTicket(tx, actor, data.number);
+    assertNotMerged(current);
     assertCan(actor, "ticket.update", { requesterId: current.requesterId });
 
     const patch: Partial<typeof tickets.$inferInsert> = {};
@@ -970,7 +989,9 @@ export async function update(
     if (events.length === 0) return;
 
     await tx.update(tickets).set(patch).where(eq(tickets.id, ticketId));
-    for (const event of events) await writeTicketEvent(tx, actor, event);
+    for (const event of events) {
+      await writeTicketEvent(tx, actor, options.eventMeta ? { ...event, meta: { ...event.meta, ...options.eventMeta } } : event);
+    }
     // Priority, status and any field a policy looks at can move the SLA:
     // pause on pending, re-match the policy, met on resolve, restart on reopen.
     await syncSla(tx, actor, ticketId);
@@ -1122,7 +1143,10 @@ export async function reply(actor: Actor, input: z.input<typeof ReplyInput>, db:
   }
   const body = messageBody(data);
   return db.transaction(async (tx) => {
+    // Lock first: the reply inserts rows for this ticket, then updates it (lib/services/ticket-lock.ts).
+    await lockTicketForUpdate(tx, { number: data.number });
     const current = await loadTicket(tx, actor, data.number);
+    assertNotMerged(current);
     assertCan(actor, "ticket.reply", { requesterId: current.requesterId });
     // Runbook tasks never email anyone, whoever asks (a person, a workflow
     // or the AI): their conversation is internal notes only.
@@ -1199,7 +1223,10 @@ export async function addNote(
   assertCan(actor, "ticket.note");
   const body = messageBody(data);
   return db.transaction(async (tx) => {
+    // Lock first, as for replies (lib/services/ticket-lock.ts).
+    await lockTicketForUpdate(tx, { number: data.number });
     const current = await loadTicket(tx, actor, data.number);
+    assertNotMerged(current);
     const [message] = await tx
       .insert(messages)
       .values({

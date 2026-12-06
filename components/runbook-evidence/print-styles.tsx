@@ -11,14 +11,16 @@
 
 const CSS = `
 @media print {
-  @page { margin: 14mm 12mm; }
+  @page { margin: 12mm; }
   html, body { background: #fff !important; }
   body:has(#evidence-report) *:not(:has(#evidence-report)):not(#evidence-report):not(#evidence-report *) { display: none !important; }
   #evidence-report {
     --background: #fff; --foreground: #000; --card: #fff; --card-foreground: #000;
     --muted: #fff; --muted-foreground: #404040; --secondary: #fff; --border: #b5b5b5;
     --success: #000; --success-soft: #fff; --destructive: #000; --warning: #000; --link: #000;
-    color: #000; background: #fff; max-width: none; padding: 0; margin: 0;
+    color: #000; background: #fff; max-width: none; margin: 0;
+    /* Plus the @page margin: about 16mm of white at every edge. Kept as padding too, so text never touches the edge even where @page margins are ignored. */
+    padding: 4mm;
   }
   #evidence-report tr, #evidence-report li { break-inside: avoid; }
   #evidence-report h2 { break-after: avoid; }

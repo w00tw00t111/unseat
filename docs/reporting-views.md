@@ -35,6 +35,15 @@ select count(*) from reporting.tickets;   -- works
 select email from public.users;           -- ERROR: permission denied
 ```
 
+After an upgrade that adds views (v1.3 adds `reporting.ticket_links` and
+`reporting.ticket_merges`), the `alter default privileges` line covers them
+only if the upgrade's migrations ran as the same database user that ran it.
+If a new view says "permission denied", run the grant again as the owner:
+
+```sql
+grant select on all tables in schema reporting to unseat_reporting;
+```
+
 To remove access later:
 
 ```sql
@@ -67,7 +76,7 @@ except for a local Docker database.
 - **Power BI Desktop:** choose Get data, then PostgreSQL database. Enter the
   server and database, and choose *Import* (or *DirectQuery* for live
   numbers). Pick *Database* credentials, sign in as the reporting user and
-  select the three `reporting` views.
+  select the `reporting` views.
 - **Metabase:** go to Admin, Databases, Add database, PostgreSQL. Fill in
   the details, then under *Schemas* choose *Only these* and enter
   `reporting`.
@@ -94,6 +103,29 @@ All times are `timestamptz` in UTC. Durations are in seconds.
 | `sla_policy_id`, `first_response_due_at`, `resolution_due_at`, `first_response_warn_at`, `resolution_warn_at` | SLA targets for the current cycle |
 | `first_response_breached`, `resolution_breached`, `sla_paused_seconds` | SLA state |
 | `custom` | Every custom field as JSON. `custom_fields_flat` is easier to use |
+| `merged_into_id`, `merged_into_number`, `merged_at` | For a ticket merged into another one: that ticket, and when it was merged. Null otherwise |
+| `is_merged` | `true` when the ticket was merged into another one (a duplicate) |
+| `created_via` | How the ticket came to exist: `email`, `agent`, `api`, `split`, `clone`, `runbook`, `intake_form` |
+
+New columns are always added at the end, and nothing is renamed or removed,
+so a report built on these views keeps working after an upgrade.
+
+### `reporting.ticket_links`
+
+Typed links between two tickets: `id`, `source_id`, `source_number`,
+`target_id`, `target_number`, `type` (`parent_of`, `merged_into`,
+`split_from`, `cloned_from`, `duplicate_of`, `related`), `created_by_type`,
+`created_at` and `removed_at` (set when the link was removed; links are
+never deleted). Read a row as "source *type* target", for example "#102
+duplicate_of #100". No names or addresses.
+
+### `reporting.ticket_merges`
+
+One row per merge: `id`, `primary_id` (the ticket kept), `secondary_id` (the
+ticket merged into it), `actor_type`, `from_ai_suggestion` (the merge came
+from an approved AI suggestion), `moved_message_count`, `created_at` and
+`unmerged_at` (set when the merge was undone). The addresses a merge added
+to the reply list are left out on purpose.
 
 ### `reporting.ticket_events`
 
@@ -122,27 +154,52 @@ These follow the definitions in `lib/reports/metrics.ts`. "In range" means
 each point on a chart) start at midnight in the organisation's time zone,
 set in Settings › General.
 
+### Merged tickets
+
+When an agent merges duplicates, the merged tickets (the secondaries) are
+closed and point at the ticket they were merged into. They aren't separate
+issues, so every number on the Reports page leaves them out: filter with
+`where not is_merged`. Merges are counted on their own as "Tickets merged".
+Two things still count merged tickets, because they really happened: SLA
+breaches a ticket had before it was merged, and AI cost. Split and cloned
+tickets are real new issues and always count. On the Reports page, the
+"Merged tickets" filter under More filters can include them (`merged=any`,
+raw inbound volume) or show only them (`merged=yes`); the report builder,
+saved reports and wallboards have the same filter (stored as
+`includeMerged` / `isMerged`).
+
 ```sql
 -- Tickets created per day, with days starting at midnight in your time zone
--- (the Reports page uses the time zone set in Settings › General)
-select date_trunc('day', created_at at time zone 'Europe/London') as day, count(*)
-from reporting.ticket_events where type = 'created' group by 1 order by 1;
+-- (the Reports page uses the time zone set in Settings › General).
+-- Merged tickets are duplicates, so they're left out, like on the Reports page.
+select date_trunc('day', e.created_at at time zone 'Europe/London') as day, count(*)
+from reporting.ticket_events e join reporting.tickets t on t.id = e.ticket_id
+where e.type = 'created' and not t.is_merged
+group by 1 order by 1;
+
+-- Tickets merged per day (merges that were undone later don't count)
+select date_trunc('day', e.created_at at time zone 'Europe/London') as day, count(*)
+from reporting.ticket_events e
+where e.type = 'merged_into'
+  and not exists (select 1 from reporting.ticket_events u
+                  where u.ticket_id = e.ticket_id and u.type = 'unmerged' and u.created_at > e.created_at)
+group by 1 order by 1;
 
 -- Median and p90 first response, in hours
 select percentile_cont(0.5) within group (order by first_response_seconds) / 3600 as median_h,
        percentile_cont(0.9) within group (order by first_response_seconds) / 3600 as p90_h
-from reporting.tickets where first_response_at >= now() - interval '30 days';
+from reporting.tickets where first_response_at >= now() - interval '30 days' and not is_merged;
 
 -- Resolved by the AI. Message rows aren't in the views, so this is an upper
 -- bound: the Reports page also leaves out tickets where an agent replied publicly.
 select avg((resolved_by = 'ai')::int) as ai_resolved_rate
 from reporting.tickets
-where status in ('resolved', 'closed') and resolved_at >= now() - interval '30 days';
+where status in ('resolved', 'closed') and resolved_at >= now() - interval '30 days' and not is_merged;
 
 -- First response SLA compliance
 select avg((first_response_at is not null and first_response_at <= first_response_due_at)::int) as on_time
 from reporting.tickets
-where first_response_due_at is not null
+where first_response_due_at is not null and not is_merged
   and (first_response_at is not null or first_response_due_at <= now())
   and least(coalesce(first_response_at, first_response_due_at), first_response_due_at) >= now() - interval '30 days';
 
@@ -154,7 +211,14 @@ where field_key = 'device_type' group by 1 order by 2 desc;
 
 The full definitions:
 
-- **Created:** `created` events in the range.
+Every ticket number below leaves out merged tickets (see "Merged tickets"
+above) unless the filters ask for them.
+
+- **Created:** `created` events in the range. Split and cloned tickets count.
+- **Tickets merged:** `merged_into` events in the range, leaving out merges
+  that an `unmerged` event later undid. Counted whatever the merged filter.
+- **Tickets split:** tickets with `created_via = 'split'` whose `created`
+  event is in the range (also counted in Created).
 - **First response time:** `first_response_at - created_at`, for tickets
   that got their first response in the range. Shown as the median and p90,
   with the number of tickets (n).
@@ -168,15 +232,17 @@ The full definitions:
   range doesn't apply.
 - **SLA breaches:** `sla_breached` events in the range. A ticket that misses
   both targets, or misses again after being reopened, counts once per breach.
+  Breaches a ticket had before it was merged into another one still count.
 - **Backlog by age:** tickets that are new, open or pending right now,
   grouped by how long ago they were created. The date range doesn't apply.
 - **SLA compliance:** first, take the tickets with a due date that were
   answered (or resolved), or whose due date has passed. Compliance is the
   share of those that made it in time. The range applies to whichever came
-  first: the response or the due date.
+  first: the response or the due date. Merged tickets are left out of both
+  sides of the share.
 - **AI cost:** tokens per model, times the price per million tokens set in
   Settings > AI. Models without a price are listed but left out of the
-  total.
+  total. AI runs on tickets that were later merged count: the money was spent.
 
 ## 5. HR Runbook numbers
 
@@ -223,7 +289,9 @@ fields (filter names in the Reports page address in brackets):
 | Created via (`createdVia`) | `email`, `agent`, `api`, `split`, `clone`, `runbook`, `intake_form` |
 | Confidential (`confidential`) | `yes` or `no` |
 | Due (`due`) | A task's own due time: `overdue` (past due and still open), `set` or `none`. Split by Due, tasks group by the month they're due |
+| Merged tickets (`merged`) | Merged tickets are left out unless this asks for them: `any` (include them), `yes` (only merged tickets) or `no`. Split by Is merged to compare |
 
-The reporting views don't include the runbook tables or these columns yet,
-so these numbers are on the Reports page, in saved reports and in their CSV
+The reporting views don't include the runbook tables or the runbook columns
+yet (`created_via` and `is_merged` are on `reporting.tickets`), so the
+runbook numbers are on the Reports page, in saved reports and in their CSV
 exports (the Runbooks section has its own "Export CSV").

@@ -1,7 +1,7 @@
 "use client";
 
 // The AI settings form: provider, key, model, connection test, auto-send,
-// department routing and the price table. Used on Settings > AI and embedded in the setup wizard.
+// department routing, merge and split suggestions, and the price table. Used on Settings > AI and embedded in the setup wizard.
 //
 // The saved key never reaches the browser: the form only knows its last 4
 // characters. Leaving the key field empty keeps the saved key.
@@ -14,6 +14,7 @@ import { Field, FormMessage, Input } from "@/components/shell/form-controls";
 import { Button } from "@/components/ui/button";
 import { PROVIDER_INFO, SELECTABLE_PROVIDERS, type SelectableProvider } from "@/lib/ai/provider-info";
 import type { AiSettingsView } from "@/lib/services/ai";
+import type { SuggestionSettingsView } from "@/lib/services/suggestion-settings";
 import { cn } from "@/lib/utils";
 
 type SaveAction = (prev: AiFormState, form: FormData) => Promise<AiFormState>;
@@ -23,12 +24,15 @@ const CARD = "grid gap-4 rounded-xl border bg-card p-4 sm:p-5";
 
 export function AiSettingsForm({
   initial,
+  suggestions,
   saveAction,
   testAction,
   submitLabel = "Save AI settings",
   nextHref,
 }: {
   initial: AiSettingsView;
+  /** Settings > AI shows the suggestion switches; the setup wizard leaves them at their defaults. */
+  suggestions?: SuggestionSettingsView;
   saveAction: SaveAction;
   testAction: TestAction;
   submitLabel?: string;
@@ -215,6 +219,8 @@ export function AiSettingsForm({
         </SwitchRow>
       </fieldset>
 
+      {suggestions && <SuggestionFields initial={state.savedSuggestions ?? suggestions} disabled={pending} />}
+
       <fieldset className={CARD} disabled={pending}>
         <legend className="px-1 text-sm font-medium">Prices for cost reports</legend>
         <p className="-mt-1 text-[0.8rem] leading-snug text-muted-foreground">
@@ -274,6 +280,57 @@ export function AiSettingsForm({
         </Button>
       </div>
     </form>
+  );
+}
+
+/**
+ * Merge and split suggestions (v1.3). The AI only suggests; an agent
+ * reviews and approves every merge or split.
+ */
+function SuggestionFields({ initial, disabled }: { initial: SuggestionSettingsView; disabled: boolean }) {
+  const [duplicates, setDuplicates] = useState(initial.suggestDuplicates);
+  const [splits, setSplits] = useState(initial.suggestSplits);
+  const [threshold, setThreshold] = useState(initial.mergeThreshold);
+  return (
+    <fieldset className={CARD} disabled={disabled}>
+      <legend className="px-1 text-sm font-medium">Suggestions</legend>
+      <input type="hidden" name="suggestionsShown" value="1" />
+      <SwitchRow name="suggestDuplicates" checked={duplicates} onChange={setDuplicates} label="Suggest likely duplicates">
+        After triage, the AI compares a new ticket with open tickets from the same person (last 14 days) or the same
+        organization (last 3 days) in the same department, and suggests a merge or a link. Agents review every one.
+      </SwitchRow>
+
+      <div className={cn("grid gap-2", !duplicates && "opacity-60")}>
+        <div className="flex items-center justify-between">
+          <label htmlFor="mergeThreshold" className="text-[0.82rem] font-medium">
+            Merge threshold
+          </label>
+          <output htmlFor="mergeThreshold" className="font-mono text-[0.82rem] tabular-nums">
+            {Math.round(threshold * 100)}%
+          </output>
+        </div>
+        <input
+          id="mergeThreshold"
+          name="mergeThreshold"
+          type="range"
+          min={0.5}
+          max={1}
+          step={0.05}
+          value={threshold}
+          onChange={(e) => setThreshold(Number(e.target.value))}
+          className="h-11 w-full accent-[var(--primary)] sm:h-6"
+        />
+        <p className="text-[0.78rem] text-muted-foreground">
+          A duplicate at least this sure is offered as a merge, and the AI drafts instead of auto-sending on it. Below it,
+          you get a &ldquo;related&rdquo; link suggestion. 75% is a good start.
+        </p>
+      </div>
+
+      <SwitchRow name="suggestSplits" checked={splits} onChange={setSplits} label="Suggest splitting emails with several requests">
+        When one email asks for unrelated things, the AI lists them so an agent can open each as its own ticket, quoting
+        the requester&apos;s own words.
+      </SwitchRow>
+    </fieldset>
   );
 }
 

@@ -10,12 +10,12 @@
 //      it (Rule 5). Resend's idempotency key stops a retry from sending twice.
 
 import "server-only";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import { getBlobStore } from "@/lib/adapters/blob";
 import { getEmailAdapter } from "@/lib/adapters/email";
 import type { EmailAddress, OutboundAttachment, OutboundEmail } from "@/lib/adapters/email/types";
 import { getDb, type Db } from "@/lib/db/client";
-import { attachments, jobs, mailboxes, messages, rateLimits, tickets, users } from "@/lib/db/schema";
+import { attachments, jobs, mailboxes, messages, rateLimits, ticketRecipients, tickets, users } from "@/lib/db/schema";
 import { autoSubmittedFor, NO_REPLY_SENDERS } from "@/lib/email/auto-reply";
 import { domainOf, normalizeAddress, stripPlusTag } from "@/lib/email/headers";
 import { withSubjectToken } from "@/lib/email/threading";
@@ -135,7 +135,9 @@ export async function queueEmailSend(
 
 /**
  * Who gets a public reply: the requester, plus everyone they CC'd on their
- * latest email (minus our own addresses and the requester themselves).
+ * latest email, plus the ticket's extra recipients (ticket_recipients: people
+ * an agent added, or the requester of a ticket merged into this one). Our own
+ * addresses, the requester and repeats are left out.
  */
 async function replyRecipients(
   db: DbOrTx,
@@ -157,6 +159,19 @@ async function replyRecipients(
     if (skip.has(address) || isOwnAddress(sender, address)) continue;
     skip.add(address);
     cc.push(person);
+  }
+  // Read here rather than through lib/services/recipients.ts, which imports
+  // this file (getSupportSender) and would make a circular import.
+  const extra = await db
+    .select({ address: ticketRecipients.address, name: ticketRecipients.name })
+    .from(ticketRecipients)
+    .where(and(eq(ticketRecipients.ticketId, ticketId), isNull(ticketRecipients.removedAt)))
+    .orderBy(asc(ticketRecipients.createdAt), asc(ticketRecipients.address));
+  for (const person of extra) {
+    const address = normalizeAddress(person.address);
+    if (skip.has(address) || isOwnAddress(sender, address)) continue;
+    skip.add(address);
+    cc.push(person.name ? { address, name: person.name } : { address });
   }
 
   // References: the requester's earlier Message-IDs, oldest first, so their
@@ -190,17 +205,28 @@ export async function deliverOutboundMessage(messageId: string, db: Db = getDb()
 
   const sender = await getSupportSender(db);
   const requester = { address: row.requesterEmail, name: row.requesterName };
-  // Never send automatic mail to ourselves: that is how mail loops start.
-  if (isOwnAddress(sender, requester.address)) return;
 
-  const thread = await replyRecipients(db, message.ticketId, requester, sender);
+  // A directed notice: a system message with its own In-Reply-To goes only
+  // to the people on its To line, threaded under that one email. Merge uses
+  // it to tell a merged ticket's requester, in the email thread they already
+  // have, where their request went. Replies typed by people take the usual
+  // path below (an emailed agent reply keeps the agent's own In-Reply-To on
+  // its row, which must not redirect it).
+  const directed = message.authorType === "system" && Boolean(message.inReplyTo) && message.to.length > 0;
+  // Never send automatic mail to ourselves: that is how mail loops start.
+  const to = directed ? message.to.filter((person) => !isOwnAddress(sender, person.address)) : [requester];
+  if (to.length === 0 || to.some((person) => isOwnAddress(sender, person.address))) return;
+
+  const thread = directed
+    ? { cc: [], inReplyTo: message.inReplyTo!, references: [message.inReplyTo!] }
+    : await replyRecipients(db, message.ticketId, requester, sender);
   const subject = row.subject.toLowerCase().startsWith("re:") ? row.subject : `Re: ${row.subject}`;
 
   const files = await db.select().from(attachments).where(eq(attachments.messageId, message.id)).orderBy(asc(attachments.createdAt), asc(attachments.id));
 
   const email: OutboundEmail = {
     from: { address: sender.address, name: sender.name },
-    to: [requester],
+    to,
     cc: thread.cc,
     replyTo: { address: sender.address, name: sender.name },
     subject: withSubjectToken(subject, row.ticketNumber),

@@ -141,7 +141,7 @@ test("an HR agent can't see, find or open a Network ticket; the IT lead can", as
 
   // Not in the HR agent's list, and their counts leave it out (HR has no open tickets yet).
   await hana.goto("/tickets?view=all");
-  await expect(ticketList(hana).getByText(subjects.hidden)).toHaveCount(0);
+  await expect(ticketList(hana).getByRole("link").filter({ hasText: subjects.hidden })).toHaveCount(0);
   const allOpen = hana.getByRole("list", { name: "Saved views" }).getByRole("link", { name: /^All open/ });
   await expect(allOpen.locator("span.tabular-nums")).toHaveText("0");
 
@@ -149,7 +149,7 @@ test("an HR agent can't see, find or open a Network ticket; the IT lead can", as
   await hana.getByRole("searchbox", { name: "Search tickets" }).fill(subjects.hidden);
   await hana.getByRole("searchbox", { name: "Search tickets" }).press("Enter");
   await expect(hana).toHaveURL(/search=/);
-  await expect(ticketList(hana).getByText(subjects.hidden)).toHaveCount(0);
+  await expect(ticketList(hana).getByRole("link").filter({ hasText: subjects.hidden })).toHaveCount(0);
 
   // Its address is "not found", exactly like a ticket that doesn't exist.
   await hana.goto(`/tickets/${numbers.hidden}`);
@@ -159,7 +159,7 @@ test("an HR agent can't see, find or open a Network ticket; the IT lead can", as
 
   // The IT lead sees it: Network is part of IT.
   await ivan.goto("/tickets?view=all");
-  await expect(ticketList(ivan).getByText(subjects.hidden)).toBeVisible();
+  await expect(ticketList(ivan).getByRole("link").filter({ hasText: subjects.hidden })).toBeVisible();
 });
 
 test("moving a ticket out of your departments warns first, then it leaves your list", async () => {
@@ -183,10 +183,10 @@ test("moving a ticket out of your departments warns first, then it leaves your l
   await expect.poll(async () => (await appDb`select team_id from tickets where number = ${numbers.moved}`)[0].team_id).toBe(hr);
 
   await ivan.goto("/tickets?view=all");
-  await expect(ticketList(ivan).getByText(subjects.hidden)).toBeVisible();
-  await expect(ticketList(ivan).getByText(subjects.moved)).toHaveCount(0);
+  await expect(ticketList(ivan).getByRole("link").filter({ hasText: subjects.hidden })).toBeVisible();
+  await expect(ticketList(ivan).getByRole("link").filter({ hasText: subjects.moved })).toHaveCount(0);
   await hana.goto("/tickets?view=all");
-  await expect(ticketList(hana).getByText(subjects.moved)).toBeVisible();
+  await expect(ticketList(hana).getByRole("link").filter({ hasText: subjects.moved })).toBeVisible();
 });
 
 test("adding someone to a ticket lets them open it", async () => {
@@ -205,7 +205,7 @@ test("adding someone to a ticket lets them open it", async () => {
   await hana.goto(`/tickets/${numbers.shared}`);
   await expect(hana.getByRole("heading", { level: 1, name: subjects.shared })).toBeVisible();
   await hana.goto("/tickets?view=all");
-  await expect(ticketList(hana).getByText(subjects.shared)).toBeVisible();
+  await expect(ticketList(hana).getByRole("link").filter({ hasText: subjects.shared })).toBeVisible();
   // The hidden one still isn't there.
-  await expect(ticketList(hana).getByText(subjects.hidden)).toHaveCount(0);
+  await expect(ticketList(hana).getByRole("link").filter({ hasText: subjects.hidden })).toHaveCount(0);
 });

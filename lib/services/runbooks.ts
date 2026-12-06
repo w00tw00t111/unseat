@@ -421,7 +421,8 @@ async function visibleRunbook(db: DbOrTx, actor: Actor, number: number, lock = f
     .from(tickets)
     .innerJoin(runbooks, eq(runbooks.ticketId, tickets.id))
     .where(eq(tickets.number, number));
-  const [row] = lock ? await query.for("update") : await query;
+  // FOR NO KEY UPDATE: see lib/services/ticket-lock.ts.
+  const [row] = lock ? await query.for("no key update") : await query;
   const missing = `Runbook #${number} not found`;
   if (!row) throw new NotFound(missing);
   await assertTicketVisible(actor, row.ticket, db, missing);

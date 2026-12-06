@@ -3,7 +3,8 @@
 // Rule 6: every ticket change writes a ticket_events row. History can't be
 // backfilled, so the timeline and reports depend on it from day 1.
 
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import {
   boolean,
   check,
@@ -18,7 +19,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { id, timestamps } from "./columns";
+import { id, timestamps, tsvector } from "./columns";
 import { users } from "./auth";
 import { teams } from "./teams";
 import {
@@ -33,6 +34,7 @@ import {
   TICKET_LINK_TYPES,
   TICKET_ORIGINS,
   TICKET_PRIORITIES,
+  TICKET_RECIPIENT_REASONS,
   TICKET_STATUSES,
 } from "./enums";
 
@@ -93,6 +95,18 @@ export const tickets = pgTable(
     taskKey: text("task_key"),
     dueAt: timestamp("due_at", { withTimezone: true }),
     blocked: boolean("blocked").notNull().default(false),
+
+    // Merge (v1.3). A merged ticket is closed and points at the ticket it was
+    // merged into; there is no separate "merged" status. The pointer always
+    // leads to a ticket that is not merged itself (merges flatten chains).
+    mergedIntoId: uuid("merged_into_id").references((): AnyPgColumn => tickets.id),
+    mergedAt: timestamp("merged_at", { withTimezone: true }),
+    // Full-text search over the subject and summary, used to find likely
+    // duplicates with built-in Postgres only (no extensions).
+    search: tsvector("search").generatedAlwaysAs(
+      (): SQL =>
+        sql`setweight(to_tsvector('english', coalesce(${tickets.subject}, '')), 'A') || setweight(to_tsvector('english', coalesce(${tickets.summary}, '')), 'B')`,
+    ),
     ...timestamps(),
   },
   (t) => [
@@ -113,6 +127,8 @@ export const tickets = pgTable(
     index("tickets_tags_gin_idx").using("gin", t.tags),
     index("tickets_runbook_idx").on(t.runbookId),
     index("tickets_due_at_idx").on(t.dueAt).where(sql`${t.dueAt} is not null`),
+    index("tickets_merged_into_idx").on(t.mergedIntoId).where(sql`${t.mergedIntoId} is not null`),
+    index("tickets_search_gin_idx").using("gin", t.search),
   ],
 );
 
@@ -246,4 +262,26 @@ export const ticketLinks = pgTable(
     uniqueIndex("ticket_links_active_uidx").on(t.sourceId, t.targetId, t.type).where(sql`${t.removedAt} is null`),
     index("ticket_links_target_idx").on(t.targetId, t.type),
   ],
+);
+
+// Extra people who get public replies on a ticket, beyond the requester and
+// the latest inbound To/Cc. A merge adds the merged ticket's requester here so
+// they keep hearing back; agents can add and remove people too. Never
+// hard-deleted: removing sets removed_at (recipient_removed event).
+export const ticketRecipients = pgTable(
+  "ticket_recipients",
+  {
+    ticketId: uuid("ticket_id")
+      .notNull()
+      .references(() => tickets.id, { onDelete: "cascade" }),
+    // Normalized with normalizeAddress.
+    address: text("address").notNull(),
+    name: text("name"),
+    reason: text("reason", { enum: TICKET_RECIPIENT_REASONS }).notNull(),
+    addedByType: text("added_by_type", { enum: EVENT_ACTOR_TYPES }),
+    addedBy: text("added_by"),
+    removedAt: timestamp("removed_at", { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [primaryKey({ columns: [t.ticketId, t.address] })],
 );

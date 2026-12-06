@@ -27,6 +27,7 @@ export const TRIGGER_LABELS: Record<WorkflowTrigger, string> = {
   "runbook.ready": "An onboarding is ready for Day 1",
   "runbook.at_risk": "An onboarding is at risk for Day 1",
   "runbook.completed": "A runbook is complete",
+  "ticket.merged": "Other tickets are merged into this one",
 };
 
 /** What a run_ai_step action can ask the AI to do. */

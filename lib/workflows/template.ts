@@ -2,6 +2,7 @@
 //   "Hi {{requester.name}}, we got ticket #{{ticket.number}} about {{ticket.subject}}."
 //   "Device: {{custom.device_type}}"
 //   "Thanks for contacting {{helpdesk.name}}."
+//   "Merged {{merge.count}} duplicates: {{merge.secondary_numbers}}." (ticket.merged only)
 //
 // Unknown placeholders become empty text, never an error, so a renamed or
 // archived field can't stop a workflow. Values are inserted as plain text;
@@ -14,7 +15,14 @@ export type TemplateContext = {
   helpdesk?: { name: string };
   /** Custom values already formatted for people (option labels, "Yes"/"No"). */
   custom: Record<string, string>;
+  /** Only on the ticket.merged trigger: the tickets this merge brought in. */
+  merge?: { secondary_numbers: string; count: number };
 };
+
+/** The merge placeholders' values: "#102, #103" and 2. */
+export function mergeTemplateValues(secondaryNumbers: readonly number[]): NonNullable<TemplateContext["merge"]> {
+  return { secondary_numbers: secondaryNumbers.map((n) => `#${n}`).join(", "), count: secondaryNumbers.length };
+}
 
 const PLACEHOLDER = /\{\{\s*([a-z_]+)\.([a-z0-9_]+)\s*\}\}/gi;
 
@@ -34,6 +42,8 @@ function lookup(context: TemplateContext, scope: string, key: string): unknown {
   }
   if (scope === "custom") return context.custom[key];
   if (scope === "helpdesk") return (context.helpdesk as Record<string, unknown> | undefined)?.[key];
+  // Empty on every other trigger, like any unknown placeholder.
+  if (scope === "merge") return (context.merge as Record<string, unknown> | undefined)?.[key];
   return null;
 }
 
@@ -47,3 +57,8 @@ export const TEMPLATE_PLACEHOLDERS = [
   "{{requester.email}}",
   "{{helpdesk.name}}",
 ] as const;
+
+/** Extra placeholders the builder lists for one trigger only. */
+export const TRIGGER_PLACEHOLDERS: Partial<Record<string, readonly string[]>> = {
+  "ticket.merged": ["{{merge.secondary_numbers}}", "{{merge.count}}"],
+};

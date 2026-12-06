@@ -144,9 +144,11 @@ describe("AI pipeline (mock provider, real database)", () => {
     const runs = await runsFor(t.ticketId);
     expect(runs.map((r) => r.step)).toEqual(expect.arrayContaining(["triage", "summary", "kb_search", "answer", "reply"]));
     expect(runs.every((r) => r.status === "ok")).toBe(true);
-    // Model steps ran on the mock; the KB search is a database query.
-    expect(runs.filter((r) => r.step !== "kb_search").every((r) => r.provider === "mock")).toBe(true);
+    // Model steps ran on the mock; the KB search is a database query, and so is
+    // the duplicate search when it finds no candidates (no model call then).
+    expect(runs.filter((r) => r.step !== "kb_search" && r.step !== "related").every((r) => r.provider === "mock")).toBe(true);
     expect(runs.find((r) => r.step === "kb_search")?.provider).toBe("postgres");
+    expect(runs.find((r) => r.step === "related")?.provider).toBe("postgres");
     const steps = (await aiStepEvents(t.ticketId)).map((e) => (e.meta as { step?: string }).step);
     expect(steps).toEqual(expect.arrayContaining(["triage", "summary", "kb_search", "answer", "reply"]));
     expect((await aiStepEvents(t.ticketId)).every((e) => e.actorType === "ai" || e.actorType === "system")).toBe(true);

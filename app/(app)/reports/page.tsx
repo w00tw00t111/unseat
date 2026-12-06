@@ -173,6 +173,7 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
               runbookState: one(raw.runbookState),
               task: one(raw.task),
               due: one(raw.due),
+              merged: one(raw.merged),
             },
           }}
           origins={BUILTIN_FIELDS.find((f) => f.field === "created_via")?.options ?? []}

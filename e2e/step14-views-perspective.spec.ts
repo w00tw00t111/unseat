@@ -118,14 +118,14 @@ test("each agent sees their own tickets in the same shared views, with their own
 
   // "My open tickets" (shared, built in): the same view, each agent's own tickets.
   await openView(rae, "My open tickets");
-  await expect(tickets(rae).getByText(subjects.raes)).toBeVisible();
-  await expect(tickets(rae).getByText(subjects.toms)).toHaveCount(0);
-  await expect(tickets(rae).getByText(subjects.facilitiesToms)).toHaveCount(0);
+  await expect(tickets(rae).getByRole("link").filter({ hasText: subjects.raes })).toBeVisible();
+  await expect(tickets(rae).getByRole("link").filter({ hasText: subjects.toms })).toHaveCount(0);
+  await expect(tickets(rae).getByRole("link").filter({ hasText: subjects.facilitiesToms })).toHaveCount(0);
   await openView(tom, "My open tickets");
   // Tom's ticket in the Service Desk is his as assignee, though he isn't in that department.
-  await expect(tickets(tom).getByText(subjects.toms)).toBeVisible();
-  await expect(tickets(tom).getByText(subjects.facilitiesToms)).toBeVisible();
-  await expect(tickets(tom).getByText(subjects.raes)).toHaveCount(0);
+  await expect(tickets(tom).getByRole("link").filter({ hasText: subjects.toms })).toBeVisible();
+  await expect(tickets(tom).getByRole("link").filter({ hasText: subjects.facilitiesToms })).toBeVisible();
+  await expect(tickets(tom).getByRole("link").filter({ hasText: subjects.raes })).toHaveCount(0);
 
   // Sidebar counts are per agent: 1 for Rae, 2 for Tom.
   await expect(sidebar(rae).getByRole("link", { name: /^My open tickets/ })).toContainText(/1$/);
@@ -133,12 +133,12 @@ test("each agent sees their own tickets in the same shared views, with their own
 
   // "My departments' unassigned": Rae gets the Service Desk's, Tom only his department's.
   await openView(rae, "My departments' unassigned");
-  await expect(tickets(rae).getByText(subjects.deskUnassigned)).toBeVisible();
-  await expect(tickets(rae).getByText(subjects.facilitiesUnassigned)).toHaveCount(0);
-  await expect(tickets(rae).getByText(subjects.raes)).toHaveCount(0);
+  await expect(tickets(rae).getByRole("link").filter({ hasText: subjects.deskUnassigned })).toBeVisible();
+  await expect(tickets(rae).getByRole("link").filter({ hasText: subjects.facilitiesUnassigned })).toHaveCount(0);
+  await expect(tickets(rae).getByRole("link").filter({ hasText: subjects.raes })).toHaveCount(0);
   await openView(tom, "My departments' unassigned");
-  await expect(tickets(tom).getByText(subjects.facilitiesUnassigned)).toBeVisible();
-  await expect(tickets(tom).getByText(subjects.deskUnassigned)).toHaveCount(0);
+  await expect(tickets(tom).getByRole("link").filter({ hasText: subjects.facilitiesUnassigned })).toBeVisible();
+  await expect(tickets(tom).getByRole("link").filter({ hasText: subjects.deskUnassigned })).toHaveCount(0);
   await expect(tickets(tom).getByRole("listitem")).toHaveCount(1);
 
   // Counts match each agent's own list: the Service Desk's unassigned open tickets for Rae, one for Tom.
@@ -170,14 +170,14 @@ test("a shared view on an archived field warns, and that filter matches nothing"
 
   // While the field is active, Rae's view lists her ticket and no warning shows.
   await openView(rae, ARCHIVED_VIEW);
-  await expect(tickets(rae).getByText(subjects.raes)).toBeVisible();
+  await expect(tickets(rae).getByRole("link").filter({ hasText: subjects.raes })).toBeVisible();
   await expect(rae.getByRole("note")).toHaveCount(0);
 
   // Archived: the view warns and its filter on the field matches nothing.
   await appDb`update field_definitions set archived_at = now() where id = ${field.id}`;
   await openView(rae, ARCHIVED_VIEW);
   await expect(rae.getByRole("note").getByText(`Uses ${FIELD.label}, which was archived.`)).toBeVisible();
-  await expect(tickets(rae).getByText(subjects.raes)).toHaveCount(0);
+  await expect(tickets(rae).getByRole("link").filter({ hasText: subjects.raes })).toHaveCount(0);
   await expect(sidebar(rae).getByRole("link", { name: new RegExp(`^${ARCHIVED_VIEW}`) })).toContainText(/0$/);
 
   await rae.context().close();

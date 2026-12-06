@@ -37,6 +37,9 @@ async function build(name: ReportName, actor: NonNullable<Awaited<ReturnType<typ
           ["reopen_rate", o.reopen.rate, o.reopen.numerator, o.reopen.denominator],
           ["sla_first_response_compliance", o.sla.firstResponse.rate, o.sla.firstResponse.numerator, o.sla.firstResponse.denominator],
           ["sla_resolution_compliance", o.sla.resolution.rate, o.sla.resolution.numerator, o.sla.resolution.denominator],
+          // Added in v1.3 at the end, so scripts reading rows by position keep working.
+          ["tickets_merged", o.merged, null, null],
+          ["tickets_split", o.split, null, null],
         ],
       };
     }
@@ -90,6 +93,8 @@ async function build(name: ReportName, actor: NonNullable<Awaited<ReturnType<typ
           "sla_first_response_rate",
           "sla_resolution_rate",
           "sla_breaches",
+          "merged",
+          "split",
         ],
         rows: b.rows.map((r) => [
           r.label,
@@ -102,6 +107,8 @@ async function build(name: ReportName, actor: NonNullable<Awaited<ReturnType<typ
           r.slaFirstResponse.rate,
           r.slaResolution.rate,
           r.slaBreaches,
+          r.merged,
+          r.split,
         ]),
       };
     }

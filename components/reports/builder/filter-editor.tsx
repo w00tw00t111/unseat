@@ -53,6 +53,18 @@ export function filterDefs(
     { key: "tag", label: "Tag", kind: "exact", inputType: "text" },
     { key: "created_via", label: "Created via", kind: "multi", options: origins },
     { key: "confidential", label: "Confidential", kind: "yesno" },
+    // Merged tickets are duplicates, left out unless asked for (stored as includeMerged / isMerged).
+    {
+      key: "merged",
+      label: "Merged tickets",
+      kind: "single",
+      emptyLabel: "Left out (duplicates)",
+      options: [
+        { value: "any", label: "Include merged tickets" },
+        { value: "yes", label: "Only merged tickets" },
+        { value: "no", label: "Only tickets not merged" },
+      ],
+    },
     // HR Runbooks. Task tickets are left out unless this filter asks for them.
     { key: "runbook_kind", label: "Runbook kind", kind: "multi", options: RUNBOOK_KINDS.map((k) => ({ value: k, label: title(k) })) },
     { key: "runbook_state", label: "Runbook state", kind: "multi", options: RUNBOOK_STATES.map((k) => ({ value: k, label: title(k) })) },
@@ -117,6 +129,15 @@ const SCALARS: Record<string, { read: (f: FieldFilters) => string | undefined; w
       if (v === "any") f.isRunbookTask = "any";
       else if (v === "yes") f.isRunbookTask = true;
       else delete f.isRunbookTask;
+    },
+  },
+  merged: {
+    read: (f) => (f.isMerged !== undefined ? (f.isMerged ? "yes" : "no") : f.includeMerged ? "any" : undefined),
+    write: (f, v) => {
+      delete f.includeMerged;
+      delete f.isMerged;
+      if (v === "any") f.includeMerged = true;
+      else if (v === "yes" || v === "no") f.isMerged = v === "yes";
     },
   },
   due: {

@@ -7,6 +7,7 @@
 import type { EvidenceReportDto } from "@/lib/services/runbook-evidence";
 import { ApprovalsTable, HistoryList, LinkUsesTable, TasksTable } from "./evidence-tables";
 import { calendarDate, stamp } from "./format";
+import { PersonLines } from "./person";
 
 const KIND = {
   onboarding: { title: "Onboarding", anchor: "Start date" },
@@ -70,7 +71,8 @@ export function EvidenceReport({ report }: { report: EvidenceReportDto }) {
           {rb.template ? (
             <>
               {rb.template.name}
-              {rb.template.version !== null && <span className="text-muted-foreground"> · version {rb.template.version}</span>}
+              {/* Kept on one line so a long template name never strands "version 2". */}
+              {rb.template.version !== null && <>{" "}<span className="whitespace-nowrap text-muted-foreground">· version {rb.template.version}</span></>}
             </>
           ) : (
             "None"
@@ -82,8 +84,8 @@ export function EvidenceReport({ report }: { report: EvidenceReportDto }) {
           {rb.stakeholders.length === 0
             ? "Nobody named"
             : rb.stakeholders.map((p) => (
-                <span key={p.role} className="block">
-                  <span className="text-muted-foreground">{ROLE_LABEL[p.role]}:</span> {p.name ? `${p.name} · ${p.email}` : p.email}
+                <span key={p.role} className="mb-1 block last:mb-0">
+                  <PersonLines name={p.name ? `${ROLE_LABEL[p.role]}: ${p.name}` : ROLE_LABEL[p.role]} email={p.email} />
                 </span>
               ))}
         </Fact>

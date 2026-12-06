@@ -70,7 +70,40 @@ export type FieldFilters = {
   confidential?: boolean;
   /** A task's own due time: past due and still open, set at all, or not set. */
   due?: "overdue" | "set" | "none";
+  /**
+   * Merged tickets are duplicates, not separate issues, so every ticket
+   * metric leaves them out unless this is on (raw inbound volume).
+   */
+  includeMerged?: boolean;
+  /** "Is merged": only merged tickets, or only tickets that aren't. Overrides includeMerged. */
+  isMerged?: boolean;
 };
+
+/** A ticket merged into another one, on tickets aliased "t". */
+export const IS_MERGED = sql`(t.merged_into_id is not null)`;
+
+/**
+ * Which tickets count for a ticket metric, as far as merging goes: an
+ * explicit "Is merged" filter, else everything with "Include merged
+ * tickets", else only tickets that aren't merged.
+ */
+export function mergedTicketFilter(f: FieldFilters): SQL {
+  if (f.isMerged === true) return IS_MERGED;
+  if (f.isMerged === false || !f.includeMerged) return sql`not ${IS_MERGED}`;
+  return sql`true`;
+}
+
+/**
+ * The same for metrics that count events which really happened on a ticket
+ * before it was merged (SLA breaches, merges themselves): merged tickets
+ * stay in unless "Is merged" says otherwise.
+ */
+export function mergedEventFilter(f: FieldFilters): SQL {
+  return f.isMerged === undefined ? sql`true` : mergedTicketFilter(f);
+}
+
+/** How fieldFilters treats merged tickets: as tickets (left out by default), as events (kept), or not at all. */
+export type MergedMode = "tickets" | "events" | "none";
 
 /** A Postgres text[] built from parameters (drizzle would spread a JS array). */
 export function textArray(values: readonly string[]): SQL {
@@ -120,8 +153,10 @@ export function ticketScope(actor: Actor): SQL {
  * The field filters as one SQL condition on tickets aliased "t". Each metric
  * applies the date range to its own timestamp (see lib/reports/metrics.ts).
  */
-export function fieldFilters(f: FieldFilters, fields: ReportField[]): SQL {
+export function fieldFilters(f: FieldFilters, fields: ReportField[], merged: MergedMode = "tickets"): SQL {
   const parts: SQL[] = [sql`true`];
+  if (merged === "tickets") parts.push(mergedTicketFilter(f));
+  else if (merged === "events") parts.push(mergedEventFilter(f));
   // A runbook's task tickets are its internal steps; the runbook ticket itself is the request and still counts.
   if (f.isRunbookTask === true) parts.push(IS_RUNBOOK_TASK);
   else if (f.isRunbookTask !== "any") parts.push(NOT_RUNBOOK_TASK);
@@ -246,8 +281,8 @@ export function groupSpec(groupBy: string, fields: ReportField[], timeZone = "UT
   if (groupBy === "created_via") {
     return { source: sql`(select t.created_via::text) grp(g)`, label: BUILT_IN_GROUP_LABELS.created_via, labelling: { kind: "options", options: CREATED_VIA_OPTIONS } };
   }
-  if (groupBy === "confidential" || groupBy === "is_runbook_task") {
-    const value = groupBy === "confidential" ? sql`t.confidential` : IS_RUNBOOK_TASK;
+  if (groupBy === "confidential" || groupBy === "is_runbook_task" || groupBy === "is_merged") {
+    const value = groupBy === "confidential" ? sql`t.confidential` : groupBy === "is_merged" ? IS_MERGED : IS_RUNBOOK_TASK;
     return { source: sql`(select (${value})::text) grp(g)`, label: BUILT_IN_GROUP_LABELS[groupBy], labelling: { kind: "checkbox" } };
   }
   if (groupBy === "due") {

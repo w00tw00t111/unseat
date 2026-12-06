@@ -5,6 +5,7 @@
 import type { EvidenceApprovalDto, EvidenceHistoryDto, EvidenceLinkUseDto, EvidenceTaskDto } from "@/lib/services/runbook-evidence";
 import { cn } from "@/lib/utils";
 import { actorText, calendarDate, OUTCOME_LABEL, stamp } from "./format";
+import { ActorLines } from "./person";
 
 const TH = "px-2 py-1.5 text-left text-[0.72rem] font-medium whitespace-nowrap text-muted-foreground first:pl-0 last:pr-0";
 const TD = "px-2 py-2 align-top first:pl-0 last:pr-0";
@@ -69,7 +70,7 @@ export function TasksTable({ tasks, timeZone, generatedAt }: { tasks: EvidenceTa
               {OUTCOME_LABEL[t.outcome]}
               {overdue && ", overdue"}
             </td>
-            <td className={cn(TD, "break-words")}>{t.completedBy ? actorText(t.completedBy) : <span className="text-muted-foreground">—</span>}</td>
+            <td className={cn(TD, "break-words")}>{t.completedBy ? <ActorLines actor={t.completedBy} /> : <span className="text-muted-foreground">—</span>}</td>
             <td className={cn(TD, "whitespace-nowrap tabular-nums")}>{t.completedAt ? stamp(t.completedAt, timeZone) : <span className="text-muted-foreground">—</span>}</td>
           </tr>
         );
@@ -88,7 +89,7 @@ export function ApprovalsTable({ approvals, timeZone }: { approvals: EvidenceApp
             <TaskRef number={a.taskNumber} title={a.title} />
           </td>
           <td className={cn(TD, "font-medium", a.decision === "approved" ? "text-success" : "text-destructive")}>{a.decision === "approved" ? "Approved" : "Rejected"}</td>
-          <td className={cn(TD, "break-words")}>{actorText(a.decidedBy)}</td>
+          <td className={cn(TD, "break-words")}><ActorLines actor={a.decidedBy} /></td>
           <td className={cn(TD, "whitespace-nowrap tabular-nums")}>{stamp(a.decidedAt, timeZone)}</td>
           {/* Typed by a person, possibly from an emailed link: plain text only. */}
           <td className={cn(TD, "break-words whitespace-pre-wrap")}>{a.reason ?? <span className="text-muted-foreground">—</span>}</td>
@@ -109,7 +110,7 @@ export function LinkUsesTable({ uses, timeZone }: { uses: EvidenceLinkUseDto[]; 
           <td className={TD}>
             <TaskRef number={u.taskNumber} title={u.title} />
           </td>
-          <td className={cn(TD, "break-words")}>{actorText(u.usedBy)}</td>
+          <td className={cn(TD, "break-words")}><ActorLines actor={u.usedBy} /></td>
           <td className={TD}>{LINK_ACTION[u.action]}</td>
           <td className={cn(TD, "whitespace-nowrap tabular-nums")}>{stamp(u.usedAt, timeZone)}</td>
         </tr>

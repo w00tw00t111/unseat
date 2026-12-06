@@ -48,6 +48,20 @@ export const AiSettings = z.object({
     .default({}),
 });
 
+/**
+ * AI suggestions (v1.3): likely duplicates and emails with several requests.
+ * Kept apart from `ai` so saving the provider form never resets them. The AI
+ * only proposes; a person approves every merge or split (Rule 8).
+ */
+export const AiSuggestionSettings = z.object({
+  /** Look for open tickets that may be the same issue after triage. */
+  suggestDuplicates: z.boolean().default(true),
+  /** Offer to split an email that asks for several unrelated things. */
+  suggestSplits: z.boolean().default(true),
+  /** A "duplicate" this confident (0 to 1) becomes a merge suggestion; below it, a link suggestion. */
+  mergeThreshold: z.number().min(0).max(1).default(0.75),
+});
+
 export const SetupSettings = z.object({
   /** ISO timestamp of when the first admin finished /setup. */
   completedAt: z.string().nullable(),
@@ -83,6 +97,10 @@ export const SETTINGS = {
     default: { provider: null, model: null, autoSend: false, autoSendThreshold: 0.8, routeToTeam: false, apiKey: null, prices: {} },
     mapCiphertexts: (value, recrypt) =>
       value.apiKey ? { ...value, apiKey: { ...value.apiKey, ciphertext: recrypt(value.apiKey.ciphertext) } } : value,
+  }),
+  aiSuggestions: define({
+    schema: AiSuggestionSettings,
+    default: { suggestDuplicates: true, suggestSplits: true, mergeThreshold: 0.75 },
   }),
   setup: define({
     schema: SetupSettings,

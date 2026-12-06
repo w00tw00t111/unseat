@@ -18,6 +18,7 @@ export const BUILT_IN_GROUPS = [
   "runbook_state",
   "is_runbook_task",
   "due",
+  "is_merged",
 ] as const;
 export type BuiltInGroup = (typeof BUILT_IN_GROUPS)[number];
 
@@ -35,6 +36,7 @@ export const BUILT_IN_GROUP_LABELS: Record<BuiltInGroup, string> = {
   runbook_state: "Runbook state",
   is_runbook_task: "Is runbook task",
   due: "Due",
+  is_merged: "Is merged",
 };
 
 /** For the "Split by" pickers. */

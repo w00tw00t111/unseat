@@ -12,7 +12,8 @@ export const ROLES = ["admin", "agent", "requester"] as const;
 export type Role = (typeof ROLES)[number];
 
 /** Scopes carried by API keys and MCP tokens (v1.5). */
-export const SCOPES = ["tickets:read", "tickets:write", "kb:read", "reports:read"] as const;
+// tickets:merge is separate from tickets:write so a key can't merge by accident.
+export const SCOPES = ["tickets:read", "tickets:write", "tickets:merge", "kb:read", "reports:read"] as const;
 export type Scope = (typeof SCOPES)[number];
 
 export type Actor = {

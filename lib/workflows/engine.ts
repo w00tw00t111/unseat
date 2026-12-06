@@ -29,10 +29,12 @@ import { workflowActor } from "@/lib/auth/actor";
 import { getDb } from "@/lib/db/client";
 import { AppError, ValidationFailed } from "@/lib/errors";
 import { WORKFLOW_TRIGGERS } from "@/lib/db/schema/enums";
+import { lockTicketForUpdate } from "@/lib/services/ticket-lock";
 import * as service from "@/lib/services/workflows";
 import { applyAction, type ActionContext } from "./actions";
 import { evaluateConditions, WATCH_ONLY_FIELDS, type FieldChanges, type TicketFacts } from "./conditions";
 import type { WorkflowTrigger } from "./rule";
+import { mergeTemplateValues } from "./template";
 
 export type { WorkflowTrigger } from "./rule";
 
@@ -55,6 +57,8 @@ export type RunWorkflowsInput = {
   eventKey?: string;
   /** Rules that caused this run (never retrigger themselves). */
   skipWorkflowIds?: string[];
+  /** ticket.merged only: the numbers of the tickets this merge brought in, for {{merge.*}}. */
+  merge?: { secondaryNumbers: number[] };
 };
 
 export type RunWorkflowsResult = {
@@ -92,6 +96,10 @@ export async function runWorkflows(input: RunWorkflowsInput): Promise<RunWorkflo
   const skip = new Set(input.skipWorkflowIds ?? []);
   const rules = (await service.enabledRulesFor(trigger)).filter((rule) => !skip.has(rule.id));
   if (rules.length === 0) return { changedFields: [] };
+  // A merged ticket is a closed duplicate that points at another ticket, so
+  // no rule runs on it: changes a merge makes to it don't fire field.changed,
+  // and anything else would act on the wrong ticket.
+  if (await service.isMergedTicket(ticketId)) return { changedFields: [] };
 
   const changes = input.changes ?? (input.since ? await service.changesSince(ticketId, input.since) : undefined);
   const changedByRules: FieldChanges = {};
@@ -110,9 +118,14 @@ export async function runWorkflows(input: RunWorkflowsInput): Promise<RunWorkflo
     // Claim, actions and the timeline entry commit together. The claim comes
     // first: a second call for the same event waits on it, then skips.
     const ran = await getDb().transaction(async (tx) => {
+      // Lock the ticket before the claim row (which points at it) is
+      // inserted: an email reply landing on the same ticket then waits its
+      // turn instead of deadlocking with these actions (lib/services/ticket-lock.ts).
+      await lockTicketForUpdate(tx, { id: ticketId });
       const runId = await service.claimRun(tx, claim);
       if (!runId) return false; // this event already ran this rule
       const context = await service.loadRunContext(ticketId, tx);
+      if (input.merge) context.template.merge = mergeTemplateValues(input.merge.secondaryNumbers);
       const actionContext: ActionContext = {
         actor: workflowActor(rule.id),
         db: tx,
@@ -174,6 +187,7 @@ export const WorkflowRunJobPayload = z.object({
   depth: z.number().int().min(0).default(0),
   changes: z.record(z.string(), ChangeSchema).optional(),
   eventKey: z.string().max(200).optional(),
+  merge: z.object({ secondaryNumbers: z.array(z.number().int().positive()).max(100) }).optional(),
 });
 
 /** Job handler for `workflows.run` (lib/services/jobs.ts). */
@@ -185,5 +199,6 @@ export async function runWorkflowJob(payload: unknown): Promise<void> {
     depth: job.depth,
     changes: job.changes as FieldChanges | undefined,
     eventKey: job.eventKey,
+    merge: job.merge,
   });
 }

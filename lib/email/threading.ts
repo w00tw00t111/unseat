@@ -5,6 +5,11 @@
 //   2. The subject carries our "[#123]" token.
 //   3. Otherwise it's a new ticket.
 //
+// A ticket that was merged into another is closed and points at the ticket
+// that now holds its conversation. Whichever way an email finds the merged
+// ticket, it lands on that one instead, so a reply to an old thread never
+// opens yet another ticket.
+//
 // The database lookups are passed in, so this logic is a pure function that
 // unit tests can run without Postgres.
 
@@ -26,15 +31,41 @@ export function withSubjectToken(subject: string, ticketNumber: number): string 
   return `${clean || "(no subject)"} [#${ticketNumber}]`;
 }
 
+/**
+ * The Message-IDs an email replies to, most specific first: In-Reply-To (the
+ * one email it answers), then References from newest to oldest. References
+ * lists the whole thread oldest first, and after a split its older entries
+ * may live on a different ticket than the newer ones. The newest is the
+ * conversation the person is actually in, so it must win.
+ */
+export function replyIdsInOrder(inReplyTo: string | null, references: string[]): string[] {
+  const ordered = [inReplyTo, ...[...references].reverse()].filter((id): id is string => Boolean(id));
+  return [...new Set(ordered)];
+}
+
 export type ThreadLookups = {
-  /** Ticket id of any stored message (or sent notification) with one of these Message-IDs. */
+  /**
+   * Ticket id of the stored message (or sent notification) carrying the
+   * first of these Message-IDs that matches anything, in list order.
+   */
   findTicketByMessageIds(messageIds: string[]): Promise<string | null>;
-  /** The ticket with this number plus everyone already on the conversation. */
+  /**
+   * The ticket with this number plus everyone already on the conversation.
+   * For a merged ticket, the people on the ticket it was merged into count too.
+   */
   findTicketByNumber(number: number): Promise<{ ticketId: string; participants: string[] } | null>;
+  /** Follows the merge pointer: the ticket that holds this one's conversation now. */
+  resolveMerged(ticketId: string): Promise<{ ticketId: string; mergedFromNumber: number | null }>;
 };
 
 export type ThreadDecision =
-  | { kind: "existing"; ticketId: string; matchedBy: "headers" | "subject" }
+  | {
+      kind: "existing";
+      ticketId: string;
+      matchedBy: "headers" | "subject";
+      /** Set when the email found a merged ticket and was moved on to its primary. */
+      redirectedFrom: number | null;
+    }
   | { kind: "new" };
 
 export async function decideThread(
@@ -42,8 +73,11 @@ export async function decideThread(
   lookups: ThreadLookups,
 ): Promise<ThreadDecision> {
   if (email.replyToIds.length > 0) {
-    const ticketId = await lookups.findTicketByMessageIds(email.replyToIds);
-    if (ticketId) return { kind: "existing", ticketId, matchedBy: "headers" };
+    const found = await lookups.findTicketByMessageIds(email.replyToIds);
+    if (found) {
+      const resolved = await lookups.resolveMerged(found);
+      return { kind: "existing", ticketId: resolved.ticketId, matchedBy: "headers", redirectedFrom: resolved.mergedFromNumber };
+    }
   }
 
   const number = ticketNumberFromSubject(email.subject);
@@ -54,7 +88,8 @@ export async function decideThread(
     // any ticket just by guessing "[#5]". Strangers get a new ticket instead.
     const from = normalizeAddress(email.fromAddress);
     if (ticket && ticket.participants.map(normalizeAddress).includes(from)) {
-      return { kind: "existing", ticketId: ticket.ticketId, matchedBy: "subject" };
+      const resolved = await lookups.resolveMerged(ticket.ticketId);
+      return { kind: "existing", ticketId: resolved.ticketId, matchedBy: "subject", redirectedFrom: resolved.mergedFromNumber };
     }
   }
 

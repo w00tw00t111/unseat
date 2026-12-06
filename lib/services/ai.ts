@@ -274,7 +274,7 @@ export async function claimTicketForAi(
 ): Promise<{ outcome: "claimed"; ticket: ClaimedTicket } | { outcome: "busy" | "missing" }> {
   const db = getDb();
   const rows = (await db.execute(sql`
-    with prev as (select id, ai_state from tickets where id = ${ticketId} for update)
+    with prev as (select id, ai_state from tickets where id = ${ticketId} for no key update)
     update tickets t set ai_state = 'running', updated_at = now()
     from prev
     where t.id = prev.id

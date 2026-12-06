@@ -199,7 +199,10 @@ const sameTime = (a: Date | null, b: Date | null) => (a?.getTime() ?? null) === 
  * changed the ticket, after the ticket row and its events are written.
  */
 export async function syncSla(tx: Tx, actor: Actor, ticketId: string, options: SyncSlaOptions = {}): Promise<void> {
-  const [ticket] = await tx.select().from(tickets).where(eq(tickets.id, ticketId)).for("update");
+  // FOR NO KEY UPDATE, not FOR UPDATE: callers have usually inserted events
+  // for this ticket already, and FOR UPDATE would wait on any other
+  // transaction doing the same (lib/services/ticket-lock.ts explains).
+  const [ticket] = await tx.select().from(tickets).where(eq(tickets.id, ticketId)).for("no key update");
   if (!ticket) return;
   // Runbooks stay out of SLA policies, the runbook ticket and its tasks alike,
   // in every state: their targets are the tasks' due dates and the key date,

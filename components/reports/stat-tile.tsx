@@ -56,7 +56,8 @@ export function StatTile({
 
 function DeltaLine({ delta }: { delta: Delta }) {
   if (delta.text === null) {
-    return <p className="mt-2 truncate text-[0.75rem] text-muted-foreground">Nothing to compare with the {delta.against}</p>;
+    // Up to two lines: cut to one, the sentence lost the period it names.
+    return <p className="mt-2 line-clamp-2 text-[0.75rem] text-muted-foreground">Nothing to compare with the {delta.against}</p>;
   }
   if (delta.direction === "same") {
     return <p className="mt-2 truncate text-[0.75rem] text-muted-foreground">Same as the {delta.against}</p>;

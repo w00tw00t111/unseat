@@ -18,7 +18,17 @@
 // Rule 7: every field works here, built-in or custom ("custom.<key>").
 
 import { z } from "zod";
-import { AI_STATES, CHANNELS, RESOLVED_BY, RUNBOOK_KINDS, RUNBOOK_STATES, TICKET_ORIGINS, TICKET_PRIORITIES, TICKET_STATUSES } from "@/lib/db/schema/enums";
+import {
+  AI_STATES,
+  CHANNELS,
+  RESOLVED_BY,
+  RUNBOOK_KINDS,
+  RUNBOOK_STATES,
+  TICKET_LINK_TYPES,
+  TICKET_ORIGINS,
+  TICKET_PRIORITIES,
+  TICKET_STATUSES,
+} from "@/lib/db/schema/enums";
 import type { SlaStatus } from "./sla-status";
 
 // ---------------------------------------------------------------------------
@@ -223,6 +233,16 @@ const CREATED_VIA_LABELS: Record<(typeof TICKET_ORIGINS)[number], string> = {
   intake_form: "The HR intake form",
 };
 
+/** How each link type reads in the "Link types" condition. */
+export const LINK_TYPE_LABELS: Record<(typeof TICKET_LINK_TYPES)[number], string> = {
+  parent_of: "Parent of",
+  merged_into: "Merged into",
+  split_from: "Split from",
+  cloned_from: "Cloned from",
+  duplicate_of: "Duplicate of",
+  related: "Related to",
+};
+
 function enumOptions(values: readonly string[]): FieldOption[] {
   return values.map((value) => ({ value, label: value.charAt(0).toUpperCase() + value.slice(1).replace(/_/g, " ") }));
 }
@@ -233,7 +253,9 @@ function enumOptions(values: readonly string[]): FieldOption[] {
  * workflow engine leaves them out of "what changed", and "changed to" on
  * them is refused. The runbook fields and "Created via" are the same: they
  * never change on the ticket itself (a runbook's state lives on the runbook,
- * and runbook.* triggers cover its changes).
+ * and runbook.* triggers cover its changes). "Is merged" and the link types
+ * change only through merge, unmerge and the links panel, never as a field
+ * edit, and the ticket.merged trigger covers merges.
  */
 export const WATCH_ONLY_FIELDS: ReadonlySet<string> = new Set([
   "updated_at",
@@ -242,6 +264,8 @@ export const WATCH_ONLY_FIELDS: ReadonlySet<string> = new Set([
   "runbook_state",
   "is_runbook_task",
   "created_via",
+  "is_merged",
+  "link_type",
 ]);
 
 /** Every built-in ticket field conditions can use. Keys match loadTicketFacts. */
@@ -293,6 +317,18 @@ export const BUILTIN_FIELDS: readonly FieldInfo[] = [
   },
   { field: "confidential", label: "Confidential", type: "boolean", custom: false },
   { field: "due_at", label: "Due", type: "date", custom: false },
+  // Merge, split and clone (v1.3). A merged ticket is a closed duplicate that
+  // points at the ticket it was merged into.
+  { field: "is_merged", label: "Is merged", type: "boolean", custom: false },
+  // Every type of active link the ticket has, whichever end of the link it is
+  // on, so "has a Duplicate of link" is "Link types contains Duplicate of".
+  {
+    field: "link_type",
+    label: "Link types",
+    type: "list",
+    options: TICKET_LINK_TYPES.map((value) => ({ value, label: LINK_TYPE_LABELS[value] })),
+    custom: false,
+  },
 ];
 
 /** The parts of a custom field definition the catalog needs. */

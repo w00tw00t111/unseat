@@ -9,7 +9,7 @@ import type { Actor } from "@/lib/auth/actor";
 import { assertCan } from "@/lib/auth/can";
 import { getDb, type Db } from "@/lib/db/client";
 import { FieldFiltersInput } from "@/lib/reports/definition";
-import { fieldFilters, ticketScope, type FieldFilters, type ReportField } from "@/lib/reports/sql";
+import { fieldFilters, ticketScope, type FieldFilters, type MergedMode, type ReportField } from "@/lib/reports/sql";
 import { isTimeZone } from "@/lib/reports/time";
 import { getSetting } from "@/lib/settings";
 import { parseInput } from "./shared";
@@ -62,9 +62,13 @@ export async function orgTimeZone(): Promise<string> {
   return zone && isTimeZone(zone) ? zone : "UTC";
 }
 
-/** The field filters, limited to the tickets this person may see (admins: all). */
-export function scopedFilters(actor: Actor, filters: FieldFilters, fields: ReportField[]): SQL {
-  return sql`${fieldFilters(filters, fields)} and ${ticketScope(actor)}`;
+/**
+ * The field filters, limited to the tickets this person may see (admins:
+ * all). Merged tickets are left out unless the filters ask for them; pass
+ * "events" for counts of things that happened on a ticket before it merged.
+ */
+export function scopedFilters(actor: Actor, filters: FieldFilters, fields: ReportField[], merged: MergedMode = "tickets"): SQL {
+  return sql`${fieldFilters(filters, fields, merged)} and ${ticketScope(actor)}`;
 }
 
 /** The permission check, the parsed filters, the fields and the scoped WHERE, for one report. */

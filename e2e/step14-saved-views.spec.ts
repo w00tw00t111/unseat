@@ -107,8 +107,8 @@ test("an agent filters the inbox and saves a private view", async ({ page, brows
         { field: "assignee", op: "eq", value: { $me: true } },
       ],
     });
-  await expect(tickets(agent).getByText(`Laptop fan rattles ${RUN}`)).toBeVisible();
-  await expect(tickets(agent).getByText(`Laptop dock flickers ${RUN}`)).toHaveCount(0);
+  await expect(tickets(agent).getByRole("link").filter({ hasText: `Laptop fan rattles ${RUN}` })).toBeVisible();
+  await expect(tickets(agent).getByRole("link").filter({ hasText: `Laptop dock flickers ${RUN}` })).toHaveCount(0);
 
   // "+ Filter": any field, from the workflow condition builder.
   await agent.getByRole("button", { name: "Add filter" }).click();
@@ -121,7 +121,7 @@ test("an agent filters the inbox and saves a private view", async ({ page, brows
   await more.getByRole("button", { name: "Apply filters" }).click();
   await expect(more).toBeHidden();
   await expect(agent.getByRole("button", { name: "Filters (1)" })).toBeVisible();
-  await expect(tickets(agent).getByText(`Laptop fan rattles ${RUN}`)).toBeVisible();
+  await expect(tickets(agent).getByRole("link").filter({ hasText: `Laptop fan rattles ${RUN}` })).toBeVisible();
 
   // Save view: agents only keep private views, so there's no "Who sees it".
   await agent.getByRole("button", { name: "Save view" }).click();
@@ -133,7 +133,7 @@ test("an agent filters the inbox and saves a private view", async ({ page, brows
 
   await expect(agent).toHaveURL(/\/tickets\?view=[0-9a-f-]{36}$/);
   await expect(agent.getByRole("heading", { level: 1, name: "My old tickets" })).toBeVisible();
-  await expect(tickets(agent).getByText(`Laptop fan rattles ${RUN}`)).toBeVisible();
+  await expect(tickets(agent).getByRole("link").filter({ hasText: `Laptop fan rattles ${RUN}` })).toBeVisible();
   await expect(agent.getByText("Modified")).toHaveCount(0);
   await expect(agent.getByRole("status").filter({ hasText: 'Saved "My old tickets"' })).toBeVisible();
   // On a saved view there's no "Clear filters": leaving it means picking another view.
@@ -149,12 +149,12 @@ test("an agent filters the inbox and saves a private view", async ({ page, brows
   // The next filter change clears the "Saved" message.
   await expect(agent.getByText('Saved "My old tickets"')).toHaveCount(0);
   await expect(agent.getByRole("button", { name: "Clear filters" })).toHaveCount(0);
-  await expect(tickets(agent).getByText(`Laptop fan rattles ${RUN}`)).toHaveCount(0);
+  await expect(tickets(agent).getByRole("link").filter({ hasText: `Laptop fan rattles ${RUN}` })).toHaveCount(0);
   await expect(agent.getByRole("button", { name: "Update view" })).toBeVisible();
   await screenshots(agent, "views-modified");
   await agent.getByRole("link", { name: "Reset filters" }).click();
   await expect(agent.getByText("Modified")).toHaveCount(0);
-  await expect(tickets(agent).getByText(`Laptop fan rattles ${RUN}`)).toBeVisible();
+  await expect(tickets(agent).getByRole("link").filter({ hasText: `Laptop fan rattles ${RUN}` })).toBeVisible();
 });
 
 test("an admin saves a view for everyone; the agent sees it and can only save a copy", async ({ page }) => {
@@ -184,7 +184,7 @@ test("an admin saves a view for everyone; the agent sees it and can only save a 
   await dialog.getByRole("button", { name: "Save view" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Urgent aged tickets" })).toBeVisible();
   await expect(page.getByText("Shared view")).toBeVisible();
-  await expect(tickets(page).getByText(`Server room too warm ${RUN}`)).toBeVisible();
+  await expect(tickets(page).getByRole("link").filter({ hasText: `Server room too warm ${RUN}` })).toBeVisible();
 
   // The agent sees the team's view in their sidebar, with a count.
   await agent.goto("/tickets?view=all");
@@ -192,7 +192,7 @@ test("an admin saves a view for everyone; the agent sees it and can only save a 
   await expect(shared).toContainText(/\d/);
   await shared.click();
   await expect(agent.getByRole("heading", { level: 1, name: "Urgent aged tickets" })).toBeVisible();
-  await expect(tickets(agent).getByText(`Server room too warm ${RUN}`)).toBeVisible();
+  await expect(tickets(agent).getByRole("link").filter({ hasText: `Server room too warm ${RUN}` })).toBeVisible();
 
   // They can't change the team's view, only save their own copy.
   await quick(agent, "Priority").selectOption({ label: "Urgent" });

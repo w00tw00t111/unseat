@@ -12,7 +12,7 @@
 import { z } from "zod";
 import { TICKET_PRIORITIES } from "@/lib/db/schema/enums";
 
-export const PIPELINE_STEPS = ["triage", "summary", "kb_search", "answer", "draft"] as const;
+export const PIPELINE_STEPS = ["triage", "summary", "related", "kb_search", "answer", "draft"] as const;
 export type PipelineStep = (typeof PIPELINE_STEPS)[number];
 
 /**
@@ -38,8 +38,40 @@ export const TriageOutput = z.object({
     .max(80)
     .nullable()
     .describe("Id of the department whose work this is, from the Departments list; null when no list is given or you are unsure"),
+  // Multi-issue emails (v1.3). The code keeps an issue only if its excerpt is
+  // copied word for word from the email (lib/ai/split-guard.ts), so a split
+  // ticket always quotes the requester, never text the model wrote.
+  issues: z
+    .array(
+      z.object({
+        title: z.string().max(120).describe("A short ticket subject for this request"),
+        excerpt: z.string().max(4000).describe("The exact sentences of the email about this request, copied word for word"),
+        category: z.string().max(60).nullable(),
+        priority: z.enum(TICKET_PRIORITIES).nullable(),
+      }),
+    )
+    .max(5)
+    .describe("Separate, unrelated requests in the email, in order. One item (or none) when it asks for one thing"),
 });
 export type TriageOutput = z.infer<typeof TriageOutput>;
+export type TriageIssue = TriageOutput["issues"][number];
+
+// Step "related" (v1.3): likely duplicates among the candidates we found in SQL.
+// Only numbers from the candidate list count (lib/ai/related.ts drops the rest).
+export const RelatedOutput = z.object({
+  matches: z
+    .array(
+      z.object({
+        ticketNumber: z.number().int().describe("Number of one of the candidate tickets"),
+        relation: z.enum(["duplicate", "related"]),
+        confidence: z.number().min(0).max(1),
+        reason: z.string().max(300).describe("One sentence an agent can check"),
+      }),
+    )
+    .max(3)
+    .describe("Candidates about the same issue (duplicate) or a connected one (related). Empty when none are"),
+});
+export type RelatedOutput = z.infer<typeof RelatedOutput>;
 
 // Step 2: summary.
 export const SummaryOutput = z.object({

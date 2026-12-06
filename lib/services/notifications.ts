@@ -131,6 +131,7 @@ const INTRO: Record<NotificationType, string> = {
   runbook_task: "A runbook task is ready for you.",
   runbook_task_overdue: "A runbook task is overdue.",
   runbook_at_risk: "A runbook isn't ready for its start date.",
+  ticket_merged: "Another ticket was merged into your ticket.",
 };
 
 /** Runbook emails are about task tickets, which never email a requester: no "reply to answer" footer. */

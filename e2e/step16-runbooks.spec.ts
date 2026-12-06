@@ -560,8 +560,8 @@ test("the shared Runbooks view lists the running runbooks, without their tasks",
   await admin.getByRole("list", { name: "Saved views" }).getByRole("link", { name: /^Runbooks/ }).click();
   await expect(admin).toHaveURL(/view=/);
   const list = admin.getByRole("list", { name: "Tickets" });
-  await expect(list.getByText(`Onboarding: ${REQUESTED}`)).toBeVisible();
-  await expect(list.getByText(`Offboarding: ${LEAVER}`)).toBeVisible();
+  await expect(list.getByRole("link").filter({ hasText: `Onboarding: ${REQUESTED}` })).toBeVisible();
+  await expect(list.getByRole("link").filter({ hasText: `Offboarding: ${LEAVER}` })).toBeVisible();
   // No SLA countdown on a runbook, however it started (intake form or New runbook).
   for (const subject of [`Onboarding: ${REQUESTED}`, `Offboarding: ${LEAVER}`]) {
     const row = list.getByRole("listitem").filter({ hasText: subject });
@@ -569,8 +569,8 @@ test("the shared Runbooks view lists the running runbooks, without their tasks",
     await expect(row.locator("[data-sla-tone]")).toHaveCount(0);
   }
   // Complete runbooks and task tickets stay out.
-  await expect(list.getByText(`Onboarding: ${JOINER}`)).toHaveCount(0);
-  await expect(list.getByText(`Image the laptop: ${REQUESTED}`)).toHaveCount(0);
+  await expect(list.getByRole("link").filter({ hasText: `Onboarding: ${JOINER}` })).toHaveCount(0);
+  await expect(list.getByRole("link").filter({ hasText: `Image the laptop: ${REQUESTED}` })).toHaveCount(0);
   await screenshots(admin, "runbooks-view");
 });
 

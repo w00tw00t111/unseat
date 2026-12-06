@@ -71,7 +71,7 @@ test("exports any report as CSV with the on-screen filters", async () => {
   expect(res.headers()["content-disposition"]).toMatch(/attachment; filename="unseat-breakdown-.*\.csv"/);
   const csv = await res.text();
   expect(csv.split("\r\n")[0]).toBe(
-    "Device type,created,open_now,resolved,ai_resolved,first_response_median_hours,resolution_median_hours,sla_first_response_rate,sla_resolution_rate,sla_breaches",
+    "Device type,created,open_now,resolved,ai_resolved,first_response_median_hours,resolution_median_hours,sla_first_response_rate,sla_resolution_rate,sla_breaches,merged,split",
   );
 
   for (const report of ["overview", "volume", "backlog", "workload", "ai-cost"]) {

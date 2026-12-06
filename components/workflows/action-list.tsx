@@ -8,7 +8,7 @@ import { Input, Select } from "@/components/shell/form-controls";
 import { Textarea } from "@/components/ui/textarea";
 import type { FieldInfo } from "@/lib/workflows/conditions";
 import { ACTION_LABELS, AI_STEPS, MAX_ACTIONS, SETTABLE_BUILTINS, type WorkflowAction, type WorkflowActionType, type WorkflowTrigger } from "@/lib/workflows/rule";
-import { TEMPLATE_PLACEHOLDERS } from "@/lib/workflows/template";
+import { TEMPLATE_PLACEHOLDERS, TRIGGER_PLACEHOLDERS } from "@/lib/workflows/template";
 import { cn } from "@/lib/utils";
 import { defaultValue, ValuePicker, type Agent } from "./value-picker";
 
@@ -176,7 +176,7 @@ export function ActionList({ value, onChange, fields, agents, aiStepAvailable, t
                   <p className="text-[0.75rem] leading-relaxed text-muted-foreground">
                     {action.type === "send_reply_template" ? "Emailed to the requester. " : "Only agents see notes. "}
                     Placeholders:{" "}
-                    {[...TEMPLATE_PLACEHOLDERS, ...customKeys].map((p, i) => (
+                    {[...TEMPLATE_PLACEHOLDERS, ...((trigger && TRIGGER_PLACEHOLDERS[trigger]) ?? []), ...customKeys].map((p, i) => (
                       <code key={p} className="font-mono text-[0.72rem]">
                         {i > 0 && " "}
                         {p}

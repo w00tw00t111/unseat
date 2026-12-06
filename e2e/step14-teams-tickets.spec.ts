@@ -117,9 +117,9 @@ test("the Department filter includes sub-departments, and My departments means w
   await page.goto("/tickets?view=all");
   await departmentFilter(page).selectOption({ label: "Logistics" });
   await expect.poll(() => filtersIn(page.url())).toEqual({ all: [{ field: "team", op: "eq", value: team.logistics }] });
-  await expect(tickets(page).getByText(subjects.depot)).toBeVisible();
-  await expect(tickets(page).getByText(subjects.van)).toBeVisible();
-  await expect(tickets(page).getByText(subjects.invoice)).toHaveCount(0);
+  await expect(tickets(page).getByRole("link").filter({ hasText: subjects.depot })).toBeVisible();
+  await expect(tickets(page).getByRole("link").filter({ hasText: subjects.van })).toBeVisible();
+  await expect(tickets(page).getByRole("link").filter({ hasText: subjects.invoice })).toHaveCount(0);
   // Sub-departments are indented under their parent.
   await expect(departmentFilter(page).getByRole("option", { name: "Fleet" })).toHaveText(`${String.fromCharCode(0x2003)}Fleet`);
   await expect(page.getByRole("note")).toHaveCount(0);
@@ -130,16 +130,16 @@ test("the Department filter includes sub-departments, and My departments means w
   await expect.poll(() => filtersIn(rui.url())).toEqual({ all: [{ field: "team", op: "in", value: [{ $myTeams: true }] }] });
   // The server takes the filter as it is (no "can't be used" notice, no fallback to every ticket).
   await expect(rui.getByRole("note")).toHaveCount(0);
-  await expect(tickets(rui).getByText(subjects.van)).toBeVisible();
-  await expect(tickets(rui).getByText(subjects.depot)).toHaveCount(0);
-  await expect(tickets(rui).getByText(subjects.invoice)).toHaveCount(0);
+  await expect(tickets(rui).getByRole("link").filter({ hasText: subjects.van })).toBeVisible();
+  await expect(tickets(rui).getByRole("link").filter({ hasText: subjects.depot })).toHaveCount(0);
+  await expect(tickets(rui).getByRole("link").filter({ hasText: subjects.invoice })).toHaveCount(0);
   await screenshots(rui, rui.getByRole("main"), "filter");
 
   // The seeded "My departments' unassigned" view shows its condition in the quick filter, not as "Custom".
   await rui.goto("/tickets?view=00000000-0000-4000-8000-00000000a005");
   await expect(departmentFilter(rui)).toHaveValue("mine");
   await expect(departmentFilter(rui).locator("option:checked")).toHaveText("My departments");
-  await expect(tickets(rui).getByText(subjects.van)).toBeVisible();
+  await expect(tickets(rui).getByRole("link").filter({ hasText: subjects.van })).toBeVisible();
 });
 
 test("an @mention adds a colleague from another department, who can then open the ticket", async () => {
@@ -165,7 +165,7 @@ test("an @mention adds a colleague from another department, who can then open th
   await fay.goto(`/tickets/${numbers.van}`);
   await expect(fay.getByRole("heading", { level: 1, name: subjects.van })).toBeVisible();
   await fay.goto("/tickets?view=all");
-  await expect(tickets(fay).getByText(subjects.van)).toBeVisible();
+  await expect(tickets(fay).getByRole("link").filter({ hasText: subjects.van })).toBeVisible();
 });
 
 test("taking yourself off a ticket you only see as a collaborator sends you back to the inbox", async () => {
@@ -173,7 +173,7 @@ test("taking yourself off a ticket you only see as a collaborator sends you back
   await fay.getByRole("button", { name: `Remove ${FAY.name}` }).click();
   await expect(fay).toHaveURL(new RegExp(`/tickets\\?left=${numbers.van}&why=removed$`));
   await expect(fay.getByRole("status").filter({ hasText: `You're off ticket #${numbers.van}, so it's no longer in your list.` })).toBeVisible();
-  await expect(tickets(fay).getByText(subjects.van)).toHaveCount(0);
+  await expect(tickets(fay).getByRole("link").filter({ hasText: subjects.van })).toHaveCount(0);
   await fay.goto(`/tickets/${numbers.van}`);
   await expect(fay.getByRole("heading", { name: "404" })).toBeVisible();
   await fay.context().close();
@@ -188,7 +188,7 @@ test("after a move out of your departments the inbox says why the ticket is gone
   await expect(
     rui.getByRole("status").filter({ hasText: `Ticket #${numbers.moved} moved to a department you don't see, so it's no longer in your list.` }),
   ).toBeVisible();
-  await expect(tickets(rui).getByText(subjects.moved)).toHaveCount(0);
+  await expect(tickets(rui).getByRole("link").filter({ hasText: subjects.moved })).toHaveCount(0);
 
   await ensureAdmin(page);
   await page.goto(`/tickets/${numbers.moved}`);

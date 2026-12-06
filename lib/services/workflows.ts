@@ -17,7 +17,7 @@ import { z } from "zod";
 import { workflowActor, type Actor } from "@/lib/auth/actor";
 import { assertCan } from "@/lib/auth/can";
 import { getDb } from "@/lib/db/client";
-import { fieldDefinitions, runbooks, ticketEvents, tickets, users, workflowRuns, workflows } from "@/lib/db/schema";
+import { fieldDefinitions, runbooks, ticketEvents, ticketLinks, tickets, users, workflowRuns, workflows } from "@/lib/db/schema";
 import { NotFound, ValidationFailed } from "@/lib/errors";
 import { writeTicketEvent } from "@/lib/events/write-ticket-event";
 import { formatFieldValue, type FieldDefForSchema } from "@/lib/fields/schema";
@@ -162,6 +162,11 @@ const factColumns = {
   custom: tickets.custom,
   requesterEmail: requesters.email,
   requesterName: requesters.name,
+  mergedIntoId: tickets.mergedIntoId,
+  // "Link types": every active link, whichever end this ticket is on (the
+  // same rule as the SQL in lib/workflows/conditions-sql.ts).
+  linkTypes: sql<string[]>`array(select distinct ${ticketLinks.type} from ${ticketLinks}
+    where (${ticketLinks.sourceId} = ${tickets.id} or ${ticketLinks.targetId} = ${tickets.id}) and ${ticketLinks.removedAt} is null)`,
 };
 
 function factsQuery(db: DbOrTx) {
@@ -206,6 +211,8 @@ function factValues(row: FactRow, now: Date = new Date()): Record<string, unknow
     created_via: row.createdVia,
     confidential: row.confidential,
     due_at: row.dueAt?.toISOString() ?? null,
+    is_merged: row.mergedIntoId !== null,
+    link_type: row.linkTypes ?? [],
   };
   for (const [key, value] of Object.entries(row.custom ?? {})) values[`custom.${key}`] = value;
   return values;
@@ -489,6 +496,12 @@ export async function dryRun(actor: Actor, input: z.input<typeof DryRunInput>): 
 // Engine support (internal: no actor). The engine in lib/workflows/engine.ts
 // decides what to do; these do the reading and writing.
 // ---------------------------------------------------------------------------
+
+/** True when the ticket was merged into another one (the engine runs no rules on it). */
+export async function isMergedTicket(ticketId: string, db: DbOrTx = getDb()): Promise<boolean> {
+  const [row] = await db.select({ mergedIntoId: tickets.mergedIntoId }).from(tickets).where(eq(tickets.id, ticketId));
+  return Boolean(row?.mergedIntoId);
+}
 
 /** What actions need about the ticket: its number, tags, and placeholder values. */
 export async function loadRunContext(ticketId: string, db: DbOrTx = getDb()): Promise<{ number: number; tags: string[]; template: TemplateContext }> {

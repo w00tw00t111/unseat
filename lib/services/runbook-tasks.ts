@@ -109,7 +109,8 @@ async function loadTaskContext(tx: DbOrTx, where: { id: string } | { number: num
     })
     .from(tickets)
     .where("id" in where ? eq(tickets.id, where.id) : eq(tickets.number, where.number));
-  const [task] = lock ? await query.for("update") : await query;
+  // FOR NO KEY UPDATE: see lib/services/ticket-lock.ts.
+  const [task] = lock ? await query.for("no key update") : await query;
   if (!task?.taskKey || !task.runbookId) return null;
 
   const [runbook] = await tx

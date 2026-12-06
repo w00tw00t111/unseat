@@ -12,7 +12,7 @@ import { Input, Select } from "@/components/shell/form-controls";
 import { PRIORITY_LABEL, STATUS_LABEL } from "@/components/tickets/chips";
 import { RANGE_PRESETS } from "@/lib/reports/params";
 import { cn } from "@/lib/utils";
-import { MORE_FILTER_KEYS, MoreFilters, type MoreFilterValues } from "./more-filters";
+import { filterClass, MORE_FILTER_KEYS, MoreFilters, type MoreFilterValues } from "./more-filters";
 import { useSubmitEarlyChanges } from "./use-early-changes";
 
 export type ReportFilterField = { key: string; label: string; options: { value: string; label: string }[] };
@@ -117,9 +117,11 @@ export function ReportFilters({
         <ChevronDown aria-hidden className={cn("size-3.5 transition-transform duration-150", fieldsOpen && "rotate-180")} />
       </button>
 
-      <div id="report-field-filters" className={cn("grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center", fieldsOpen ? "grid" : "hidden")}>
+      {/* From sm up the filters join the form's own row (display: contents), so the
+          date range shares a line with them instead of sitting alone above. */}
+      <div id="report-field-filters" className={cn("grid-cols-2 gap-2 sm:contents", fieldsOpen ? "grid" : "hidden")}>
         <label className="sr-only" htmlFor="report-status">Status</label>
-        <Select id="report-status" name="status" defaultValue={values.status} onChange={submit} className={select}>
+        <Select id="report-status" name="status" defaultValue={values.status} onChange={submit} className={filterClass(values.status, select)}>
           <option value="">Any status</option>
           {Object.entries(STATUS_LABEL).map(([value, label]) => (
             <option key={value} value={value}>{label}</option>
@@ -127,7 +129,7 @@ export function ReportFilters({
         </Select>
 
         <label className="sr-only" htmlFor="report-priority">Priority</label>
-        <Select id="report-priority" name="priority" defaultValue={values.priority} onChange={submit} className={select}>
+        <Select id="report-priority" name="priority" defaultValue={values.priority} onChange={submit} className={filterClass(values.priority, select)}>
           <option value="">Any priority</option>
           {Object.entries(PRIORITY_LABEL).map(([value, label]) => (
             <option key={value} value={value}>{label}</option>
@@ -137,7 +139,7 @@ export function ReportFilters({
         {categories.length > 0 && (
           <>
             <label className="sr-only" htmlFor="report-category">Category</label>
-            <Select id="report-category" name="category" defaultValue={values.category} onChange={submit} className={select}>
+            <Select id="report-category" name="category" defaultValue={values.category} onChange={submit} className={filterClass(values.category, select)}>
               <option value="">Any category</option>
               {categories.map((c) => (
                 <option key={c} value={c}>{c}</option>
@@ -147,7 +149,7 @@ export function ReportFilters({
         )}
 
         <label className="sr-only" htmlFor="report-assignee">Assignee</label>
-        <Select id="report-assignee" name="assignee" defaultValue={values.assignee} onChange={submit} className={select}>
+        <Select id="report-assignee" name="assignee" defaultValue={values.assignee} onChange={submit} className={filterClass(values.assignee, select)}>
           <option value="">Anyone</option>
           <option value="none">Unassigned</option>
           {assignees.map((a) => (
@@ -158,7 +160,7 @@ export function ReportFilters({
         {teams.length > 0 && (
           <>
             <label className="sr-only" htmlFor="report-team">Department</label>
-            <Select id="report-team" name="team" defaultValue={values.team} onChange={submit} className={select}>
+            <Select id="report-team" name="team" defaultValue={values.team} onChange={submit} className={filterClass(values.team, select)}>
               <option value="">Any department</option>
               <option value="none">No department</option>
               {teams.map((t) => (
@@ -172,7 +174,7 @@ export function ReportFilters({
         {fields.map((field) => (
           <span key={field.key} className="contents">
             <label className="sr-only" htmlFor={`report-cf-${field.key}`}>{field.label}</label>
-            <Select id={`report-cf-${field.key}`} name={`cf.${field.key}`} defaultValue={values.custom[field.key] ?? ""} onChange={submit} className={select}>
+            <Select id={`report-cf-${field.key}`} name={`cf.${field.key}`} defaultValue={values.custom[field.key] ?? ""} onChange={submit} className={filterClass(values.custom[field.key], select)}>
               <option value="">Any {field.label.toLowerCase()}</option>
               {field.options.map((o) => (
                 <option key={o.value} value={o.value}>{o.label}</option>
@@ -186,7 +188,8 @@ export function ReportFilters({
           aria-expanded={moreOpen}
           aria-controls="report-more-filters"
           onClick={() => setMoreOpen((o) => !o)}
-          className={cn(QUIET_BUTTON, "col-span-2 justify-self-start")}
+          // With one set, the toggle reads as part of the active filters, not as a hint.
+          className={cn(QUIET_BUTTON, "col-span-2 justify-self-start", moreCount > 0 && "font-medium text-foreground")}
         >
           {moreCount > 0 ? `More filters (${moreCount})` : "More filters"}
           <ChevronDown aria-hidden className={cn("size-3.5 transition-transform duration-150 motion-reduce:transition-none", moreOpen && "rotate-180")} />

@@ -6,6 +6,8 @@ import { aiActor } from "@/lib/auth/actor";
 import * as aiService from "@/lib/services/ai";
 import * as fields from "@/lib/services/fields";
 import * as kb from "@/lib/services/kb";
+import * as suggestions from "@/lib/services/suggestions-propose";
+import { ticketOrigin } from "@/lib/services/ai-autosend";
 import * as teams from "@/lib/services/teams";
 import * as tickets from "@/lib/services/tickets";
 import { publicArticleUrl } from "./links";
@@ -127,5 +129,15 @@ export function pipelineDeps(): PipelineDeps {
     },
 
     articleUrl: publicArticleUrl,
+    ticketOrigin,
+
+    // Proposals only: each becomes an actions row a person approves (Rule 8).
+    suggestions: {
+      settings: suggestions.getSuggestionSettings,
+      relatedContext: (ticketId) => suggestions.relatedContext(actor, { ticketId }),
+      proposeRelated: (input) => suggestions.proposeRelated(actor, input),
+      proposeSplits: (input) => suggestions.proposeSplits(actor, input),
+      hasStrongDuplicate: suggestions.hasStrongDuplicateSuggestion,
+    },
   };
 }

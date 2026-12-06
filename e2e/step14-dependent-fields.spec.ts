@@ -191,7 +191,7 @@ test("the inbox filters by Model, grouped by Make and narrowed by the Make filte
 
   await modelFilter.selectOption("corolla");
   await expect.poll(() => filtersIn(page.url())).toEqual({ all: [{ field: "custom.model", op: "eq", value: "corolla" }] });
-  const row = page.getByText(`Pool car won't start ${RUN}`);
+  const row = page.getByRole("list", { name: "Tickets" }).getByRole("link").filter({ hasText: `Pool car won't start ${RUN}` });
   await expect(row).toBeVisible();
 
   // Setting Make to Honda drops the Model filter (it no longer fits) and narrows the list.

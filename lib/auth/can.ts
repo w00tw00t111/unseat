@@ -36,6 +36,15 @@ export const ACTIONS = [
   "runbook.update", // change a runbook's key date, cancel it
   "runbook_template.manage", // create, edit, archive runbook templates (admins)
   "runbook_intake.manage", // create and revoke HR intake form links (admins)
+  "ticket.merge", // merge tickets into one (v1.3)
+  "ticket.unmerge", // undo a merge; any agent who can see both tickets
+  "ticket.split", // move messages or an excerpt into a new ticket
+  "ticket.clone", // start a new ticket with the same details
+  "ticket.link", // add or remove related / duplicate-of links
+  // Add or remove extra reply recipients. Separate from ticket.update because
+  // it decides who receives every later reply: AI and workflows never get it,
+  // so injected text in an email can't add an outside address (Rule 8).
+  "ticket.recipients",
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -68,6 +77,12 @@ const AGENT_ACTIONS: ReadonlySet<Action> = new Set<Action>([
   "actions.approve",
   "runbook.start",
   "runbook.update",
+  "ticket.merge",
+  "ticket.unmerge",
+  "ticket.split",
+  "ticket.clone",
+  "ticket.link",
+  "ticket.recipients",
 ]);
 
 // Rule 8: AI never runs privileged actions. It may set ticket fields, write
@@ -89,10 +104,14 @@ const WORKFLOW_ACTIONS = AI_ACTIONS;
 // reachable through scopes; they need a signed-in admin.
 const SCOPE_ACTIONS: Record<Scope, readonly Action[]> = {
   "tickets:read": ["ticket.read", "fields.read", "attachment.read"],
-  "tickets:write": ["ticket.create", "ticket.update", "ticket.reply", "ticket.note", "attachment.upload"],
+  "tickets:write": ["ticket.create", "ticket.update", "ticket.reply", "ticket.note", "attachment.upload", "ticket.split", "ticket.clone", "ticket.link", "ticket.recipients"],
+  "tickets:merge": ["ticket.merge", "ticket.unmerge"],
   "kb:read": ["kb.read"],
   "reports:read": ["reports.read"],
 };
+
+// Changes an MCP client can only propose for a person to approve.
+const MCP_PROPOSE_ONLY: ReadonlySet<Action> = new Set<Action>(["ticket.merge", "ticket.unmerge", "ticket.split"]);
 
 /**
  * A private saved report or ticket view is its creator's alone: any agent or
@@ -126,8 +145,12 @@ export function can(actor: Actor, action: Action, resource: Resource = {}): bool
     case "wallboard":
       // A wallboard link shows one board and nothing else.
       return action === "wallboard.read" && !!actor.id && resource.wallboardId === actor.id;
-    case "api_key":
     case "mcp":
+      // Rule 8: an MCP client may propose a merge or split (an actions row)
+      // but never run one, whatever its scopes.
+      if (MCP_PROPOSE_ONLY.has(action)) return false;
+      return actor.scopes.some((scope) => SCOPE_ACTIONS[scope].includes(action));
+    case "api_key":
       return actor.scopes.some((scope) => SCOPE_ACTIONS[scope].includes(action));
     case "user":
       if (actor.role === "admin") return true;

@@ -122,7 +122,69 @@ function triage(user: string) {
     language: "en",
     custom,
     search_query: query,
+    issues: issues(text),
   };
+}
+
+function classify(text: string): string {
+  if (HARDWARE.test(text)) return "Hardware";
+  if (ACCESS.test(text)) return "Access";
+  if (NETWORK.test(text)) return "Network";
+  if (PRINTING.test(text)) return "Printing";
+  return "General";
+}
+
+const GREETING = /^(hi|hello|hey|dear|thanks|thank you|cheers|regards|best|kind regards)\b/i;
+const ANOTHER_REQUEST = /^(also|separately|another thing|one more thing)\b[,:]?\s*/i;
+
+/**
+ * Multi-issue emails: a paragraph starting "Also," (or "Separately", "One
+ * more thing") is another request. Excerpts are whole paragraphs copied from
+ * the email, so they pass the substring check like a careful model's would.
+ */
+function issues(text: string) {
+  const body = text.replace(/^Subject: .*\n?/, "");
+  const paragraphs = body
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter((p) => p && !GREETING.test(p));
+  const extra = paragraphs.filter((p, i) => i > 0 && ANOTHER_REQUEST.test(p));
+  if (!extra.length || !paragraphs[0] || extra.includes(paragraphs[0])) return [];
+  const title = (p: string) => {
+    const start = p.replace(ANOTHER_REQUEST, "").split(/\s+/).slice(0, 7).join(" ").replace(/[.,!?;:]+$/, "");
+    return (start.charAt(0).toUpperCase() + start.slice(1)).slice(0, 120);
+  };
+  return [paragraphs[0], ...extra].map((p) => ({ title: title(p), excerpt: p, category: classify(p), priority: null }));
+}
+
+const STOPWORDS = new Set(["the", "and", "for", "with", "not", "can", "cant", "won", "keeps", "again", "still", "our", "from", "this", "that"]);
+const wordSet = (text: string) => new Set(text.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !STOPWORDS.has(w)));
+
+/**
+ * Likely duplicates: compares subject words with each candidate's. Most of
+ * the words shared means a duplicate, some means related. The number comes
+ * from our own "Candidate #N" line, outside the customer's text.
+ */
+function related(user: string) {
+  const subjectOf = (block: string) => /Subject: (.*)/.exec(block)?.[1] ?? "";
+  const newBlock = /<untrusted_customer_text label="new ticket">([\s\S]*?)<\/untrusted_customer_text>/.exec(user)?.[1] ?? "";
+  const mine = wordSet(subjectOf(newBlock));
+  const matches = [...user.matchAll(/Candidate #(\d+) [^\n]*\n<untrusted_customer_text[^>]*>([\s\S]*?)<\/untrusted_customer_text>/g)]
+    .map((m) => {
+      const theirs = wordSet(subjectOf(m[2]));
+      const shared = [...mine].filter((w) => theirs.has(w)).length;
+      const overlap = shared / Math.max(1, Math.min(mine.size, theirs.size));
+      return { ticketNumber: Number(m[1]), overlap };
+    })
+    .filter((m) => m.overlap >= 0.34)
+    .sort((a, b) => b.overlap - a.overlap)
+    .slice(0, 3)
+    .map((m) =>
+      m.overlap >= 0.6
+        ? { ticketNumber: m.ticketNumber, relation: "duplicate" as const, confidence: 0.9, reason: "Same problem reported in both subjects." }
+        : { ticketNumber: m.ticketNumber, relation: "related" as const, confidence: 0.6, reason: "The subjects mention the same thing." },
+    );
+  return { matches };
 }
 
 function summary(user: string) {
@@ -192,6 +254,8 @@ export function respondWithFixture({ system, user }: Prompt): unknown {
       return triage(user);
     case "summary":
       return summary(user);
+    case "related":
+      return related(user);
     case "answer":
       return answer(user);
     case "draft":

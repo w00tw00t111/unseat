@@ -37,7 +37,9 @@ import {
   groupValue,
   inRange,
   labelFor,
+  mergedTicketFilter,
   ticketScope,
+  type FieldFilters,
   type GroupSpec,
   type Range,
   type ReportField,
@@ -105,6 +107,10 @@ export type TimeStat = { median: number | null; p90: number | null; n: number };
 
 export type Overview = {
   created: number;
+  /** Tickets merged into another one in range (not counted in created). */
+  merged: number;
+  /** Tickets split off another one in range (also counted in created). */
+  split: number;
   resolved: number;
   /** Seconds. */
   firstResponse: TimeStat;
@@ -139,6 +145,8 @@ export type BreakdownRow = {
   group: string | null;
   label: string;
   created: number;
+  merged: number;
+  split: number;
   open: number;
   resolved: number;
   aiResolved: number;
@@ -221,6 +229,8 @@ type AggRow = {
   group: string | null;
   bucket: string | null;
   created: number;
+  merged: number;
+  split: number;
   open: number;
   resolved: number;
   aiResolved: number;
@@ -238,25 +248,39 @@ type AggRow = {
   reopened: number;
 };
 
+/**
+ * What the shared query reads. `where` keeps merged tickets unless "Is
+ * merged" says otherwise, so SLA breaches and merges that happened on them
+ * still count; `counted` decides which tickets every per-ticket metric
+ * counts (merged ones are left out by default, lib/reports/metrics.ts).
+ */
+type AggScope = { where: SQL; counted: SQL };
+
+function aggScope(actor: Actor, f: FieldFilters, fields: ReportField[]): AggScope {
+  return { where: scopedFilters(actor, f, fields, "events"), counted: mergedTicketFilter(f) };
+}
 
 /**
  * The one query behind the headline numbers, the breakdown and the report
  * builder, so they always agree. Steps:
- *  1. ev: the "created", "resolved" and "sla_breached" events in range, one row per ticket.
+ *  1. ev: the "created", "resolved", "sla_breached" and "merged_into" events
+ *     in range, one row per ticket. A merge that was undone later doesn't count.
  *  2. cand: tickets that can count for any metric: open now, or resolved,
  *     first-responded or due in range, or with an event in range. Each part
  *     is an indexed lookup, so a 30-day report doesn't read a year of tickets.
- *  3. t: those tickets, with the field filters and the per-ticket facts.
+ *  3. t: those tickets, with the field filters and the per-ticket facts;
+ *     "counted" is false for tickets only the event counts include (merged ones).
  *  4. g: each ticket under its group value(s); tags and multi-select values
  *     count a ticket once under each value.
  */
 async function aggregate(
   db: Db,
   r: Range,
-  where: SQL,
+  scope: AggScope,
   spec: GroupSpec,
   options: { keep?: Keep; bucket?: Bucketing } = {},
 ): Promise<AggRow[]> {
+  const { where, counted } = scope;
   const bucket = options.bucket;
   const rows = await runReportQuery(
     db,
@@ -265,9 +289,12 @@ async function aggregate(
       select e.ticket_id,
         min(e.created_at) filter (where e.type = 'created') as created_ev_at,
         min(e.created_at) filter (where e.type = 'resolved') as first_resolved_at,
-        count(*) filter (where e.type = 'sla_breached') as breaches
+        count(*) filter (where e.type = 'sla_breached') as breaches,
+        max(e.created_at) filter (where e.type = 'merged_into') as merged_ev_at,
+        count(*) filter (where e.type = 'merged_into' and not exists (select 1 from ticket_events u
+          where u.ticket_id = e.ticket_id and u.type = 'unmerged' and u.created_at > e.created_at)) as merges
       from ticket_events e
-      where e.type in ('created', 'resolved', 'sla_breached') and ${inRange(r, sql`e.created_at`)}
+      where e.type in ('created', 'resolved', 'sla_breached', 'merged_into') and ${inRange(r, sql`e.created_at`)}
       group by e.ticket_id
     ),
     cand as (
@@ -280,6 +307,8 @@ async function aggregate(
     ),
     t as (
       select t.*, ev.created_ev_at, ev.first_resolved_at, coalesce(ev.breaches, 0) as breaches,
+        ev.merged_ev_at, coalesce(ev.merges, 0) as merges,
+        coalesce(${counted}, false) as counted,
         (${IS_OPEN}) as is_open,
         (${IS_DONE} and ${inRange(r, sql`t.resolved_at`)}) as resolved_in_range,
         ${inRange(r, sql`t.first_response_at`)} as responded_in_range,
@@ -303,22 +332,25 @@ async function aggregate(
       from t cross join lateral (select distinct ${groupValue(options.keep)} as group_value from ${spec.source}) x
     )
     select g.group_value, ${bucket ? sql`g.bucket` : sql`null::text`} as bucket,
-      count(*) filter (where g.created_ev_at is not null)::int as created,
-      count(*) filter (where g.is_open)::int as open,
-      count(*) filter (where g.resolved_in_range)::int as resolved,
-      count(*) filter (where g.resolved_in_range and g.resolved_by = 'ai' and not ${agentPublicReply(sql`g.id`)})::int as ai_resolved,
-      percentile_cont(0.5) within group (order by extract(epoch from g.first_response_at - g.created_at)) filter (where g.responded_in_range) as fr_median,
-      percentile_cont(0.9) within group (order by extract(epoch from g.first_response_at - g.created_at)) filter (where g.responded_in_range) as fr_p90,
-      count(*) filter (where g.responded_in_range)::int as fr_n,
-      percentile_cont(0.5) within group (order by extract(epoch from g.resolved_at - g.created_at)) filter (where g.resolved_in_range) as res_median,
-      percentile_cont(0.9) within group (order by extract(epoch from g.resolved_at - g.created_at)) filter (where g.resolved_in_range) as res_p90,
+      count(*) filter (where g.counted and g.created_ev_at is not null)::int as created,
+      count(*) filter (where g.counted and g.created_ev_at is not null and g.created_via = 'split')::int as split,
+      -- Merges and breaches really happened on the merged ticket, so "counted" doesn't apply.
+      coalesce(sum(g.merges), 0)::int as merged,
+      count(*) filter (where g.counted and g.is_open)::int as open,
+      count(*) filter (where g.counted and g.resolved_in_range)::int as resolved,
+      count(*) filter (where g.counted and g.resolved_in_range and g.resolved_by = 'ai' and not ${agentPublicReply(sql`g.id`)})::int as ai_resolved,
+      percentile_cont(0.5) within group (order by extract(epoch from g.first_response_at - g.created_at)) filter (where g.counted and g.responded_in_range) as fr_median,
+      percentile_cont(0.9) within group (order by extract(epoch from g.first_response_at - g.created_at)) filter (where g.counted and g.responded_in_range) as fr_p90,
+      count(*) filter (where g.counted and g.responded_in_range)::int as fr_n,
+      percentile_cont(0.5) within group (order by extract(epoch from g.resolved_at - g.created_at)) filter (where g.counted and g.resolved_in_range) as res_median,
+      percentile_cont(0.9) within group (order by extract(epoch from g.resolved_at - g.created_at)) filter (where g.counted and g.resolved_in_range) as res_p90,
       coalesce(sum(g.breaches), 0)::int as breaches,
-      count(*) filter (where g.fr_eligible)::int as fr_eligible,
-      count(*) filter (where g.fr_met)::int as fr_met,
-      count(*) filter (where g.res_eligible)::int as res_eligible,
-      count(*) filter (where g.res_met)::int as res_met,
-      count(*) filter (where g.first_resolved_at is not null)::int as reopen_eligible,
-      count(*) filter (where g.reopened)::int as reopened
+      count(*) filter (where g.counted and g.fr_eligible)::int as fr_eligible,
+      count(*) filter (where g.counted and g.fr_met)::int as fr_met,
+      count(*) filter (where g.counted and g.res_eligible)::int as res_eligible,
+      count(*) filter (where g.counted and g.res_met)::int as res_met,
+      count(*) filter (where g.counted and g.first_resolved_at is not null)::int as reopen_eligible,
+      count(*) filter (where g.counted and g.reopened)::int as reopened
     from g
     group by 1, 2`,
   );
@@ -327,6 +359,8 @@ async function aggregate(
     group: (row.group_value as string | null) ?? null,
     bucket: (row.bucket as string | null) ?? null,
     created: num(row.created),
+    merged: num(row.merged),
+    split: num(row.split),
     open: num(row.open),
     resolved: num(row.resolved),
     aiResolved: num(row.ai_resolved),
@@ -350,6 +384,8 @@ const emptyAgg = (): AggRow => ({
   group: null,
   bucket: null,
   created: 0,
+  merged: 0,
+  split: 0,
   open: 0,
   resolved: 0,
   aiResolved: 0,
@@ -368,7 +404,7 @@ const emptyAgg = (): AggRow => ({
 });
 
 /** Nothing in range and nothing open: a group that only adds noise. */
-const isEmpty = (a: AggRow) => a.created + a.open + a.resolved + a.breaches + a.frEligible + a.resEligible + a.frN + a.reopenEligible === 0;
+const isEmpty = (a: AggRow) => a.created + a.merged + a.open + a.resolved + a.breaches + a.frEligible + a.resEligible + a.frN + a.reopenEligible === 0;
 
 // ---------------------------------------------------------------------------
 // Reports
@@ -376,10 +412,12 @@ const isEmpty = (a: AggRow) => a.created + a.open + a.resolved + a.breaches + a.
 
 /** The headline numbers: volume, response and resolution times, deflection, reopens, SLA. */
 export async function overview(actor: Actor, input: z.input<typeof ReportFiltersInput>): Promise<Overview> {
-  const { filters: f, fields, where, db } = await prepare(actor, input);
-  const a = (await aggregate(db, f, where, groupSpec("none", fields)))[0] ?? emptyAgg();
+  const { filters: f, fields, db } = await prepare(actor, input);
+  const a = (await aggregate(db, f, aggScope(actor, f, fields), groupSpec("none", fields)))[0] ?? emptyAgg();
   return {
     created: a.created,
+    merged: a.merged,
+    split: a.split,
     resolved: a.resolved,
     firstResponse: { median: a.frMedian, p90: a.frP90, n: a.frN },
     resolution: { median: a.resMedian, p90: a.resP90, n: a.resolved },
@@ -476,7 +514,9 @@ const priceOf = (price: { input: number; output: number } | undefined, input: nu
 
 /** Tokens and cost per model for AI runs in range, priced from Settings > AI. */
 export async function aiCost(actor: Actor, input: z.input<typeof ReportFiltersInput>): Promise<AiCost> {
-  const { filters: f, where, db } = await prepare(actor, input);
+  const { filters: f, fields, db } = await prepare(actor, input);
+  // Money spent on a ticket before it was merged was really spent, so merged tickets count.
+  const where = scopedFilters(actor, f, fields, "events");
   const rows = (await db.execute(sql`
     select r.provider, r.model, count(*)::int as runs,
       coalesce(sum(r.input_tokens), 0)::bigint as input_tokens, coalesce(sum(r.output_tokens), 0)::bigint as output_tokens
@@ -519,11 +559,10 @@ export async function breakdown(actor: Actor, input: z.input<typeof BreakdownInp
   assertCan(actor, "reports.read");
   const { filters: f, groupBy } = parseInput(BreakdownInput, input);
   const fields = await loadFields();
-  const where = scopedFilters(actor, f, fields);
   // Grouping by Due needs the time zone to know which month a due time is in.
   const spec = groupSpec(groupBy, fields, groupBy === "due" ? await orgTimeZone() : undefined);
   const db = getDb();
-  const rows = (await aggregate(db, f, where, spec)).filter((a) => !isEmpty(a));
+  const rows = (await aggregate(db, f, aggScope(actor, f, fields), spec)).filter((a) => !isEmpty(a));
   const names = await userNames(db, spec, rows.map((r) => r.group));
   const teams = await teamNames(db, spec);
   rows.sort((a, b) => b.created - a.created || (a.group === null ? 1 : b.group === null ? -1 : a.group.localeCompare(b.group)));
@@ -535,6 +574,8 @@ export async function breakdown(actor: Actor, input: z.input<typeof BreakdownInp
       group: a.group,
       label: labelFor(a.group, spec.labelling, names, teams),
       created: a.created,
+      merged: a.merged,
+      split: a.split,
       open: a.open,
       resolved: a.resolved,
       aiResolved: a.aiResolved,
@@ -608,6 +649,10 @@ function cellOf(metric: BuilderMetricId, a: AggRow): Cell {
   switch (metric) {
     case "tickets_created":
       return { value: a.created, n: a.created };
+    case "tickets_merged":
+      return { value: a.merged, n: a.merged };
+    case "tickets_split":
+      return { value: a.split, n: a.split };
     case "tickets_resolved":
       return { value: a.resolved, n: a.resolved };
     case "tickets_open":
@@ -644,7 +689,10 @@ function cellOf(metric: BuilderMetricId, a: AggRow): Cell {
 function bucketTimestamp(metric: BuilderMetricId): SQL {
   switch (metric) {
     case "tickets_created":
+    case "tickets_split":
       return sql`t.created_ev_at`;
+    case "tickets_merged":
+      return sql`t.merged_ev_at`;
     case "first_response_median":
     case "first_response_p90":
       return sql`t.first_response_at`;
@@ -717,7 +765,7 @@ export async function runReport(actor: Actor, input: ReportDefinitionInput): Pro
   const metric = BUILDER_METRICS[def.metric];
   const spec = groupSpec(def.groupBy, fields, timeZone);
   const noGroup = groupSpec("none", fields);
-  const where = scopedFilters(actor, def.filters, fields);
+  const scope = aggScope(actor, def.filters, fields);
   const grouped = def.groupBy !== "none";
   const interval = def.over === "none" ? null : def.over;
   if (interval && pointCount(range.fromDay, range.toDay, interval) > MAX_POINTS) {
@@ -729,9 +777,10 @@ export async function runReport(actor: Actor, input: ReportDefinitionInput): Pro
   const measure = async (s: GroupSpec, keep?: Keep, withBuckets = false): Promise<SimpleRow[]> => {
     const b = withBuckets && interval ? { unit: interval, timeZone } : undefined;
     if (isRunbookMetric(metric.id)) return runbookRows(db, metric.id, { actor, filters: def.filters, fields, range, timeZone }, s, keep, b);
-    if (metric.id === "ai_cost") return costs(db, range, where, s, keep, b);
-    if (metric.id === "sla_breaches" && b) return breachCounts(db, range, where, s, keep, b);
-    const rows = await aggregate(db, range, where, s, { keep, bucket: b ? { ...b, ts: bucketTimestamp(metric.id) } : undefined });
+    if (metric.id === "ai_cost") return costs(db, range, scope.where, s, keep, b);
+    // Breaches on a ticket before it was merged really happened, so they keep counting.
+    if (metric.id === "sla_breaches" && b) return breachCounts(db, range, scope.where, s, keep, b);
+    const rows = await aggregate(db, range, scope, s, { keep, bucket: b ? { ...b, ts: bucketTimestamp(metric.id) } : undefined });
     return rows.filter((a) => !isEmpty(a)).map((a) => ({ group: a.group, bucket: a.bucket, ...cellOf(metric.id, a) }));
   };
 
@@ -841,7 +890,7 @@ export async function run(actor: Actor, input: z.input<typeof RunReportInput>): 
     const picked = data.groupBy ? found : [found[0] ?? { group: null, value: 0 }];
     return { metric: data.metric, rows: picked.map((r) => ({ group: data.groupBy ? r.group : null, value: r.value ?? 0 })) };
   }
-  let rows = await aggregate(getDb(), f, scopedFilters(actor, f, fields), spec);
+  let rows = await aggregate(getDb(), f, aggScope(actor, f, fields), spec);
   // Ungrouped: always exactly one row (zeros when nothing matches). Grouped: only groups with something in them.
   rows = data.groupBy ? rows.filter((a) => !isEmpty(a)) : [rows[0] ?? emptyAgg()];
   return {

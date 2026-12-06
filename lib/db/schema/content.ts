@@ -1,18 +1,12 @@
 // Knowledge base, AI runs, and proposed actions.
 
 import { sql, type SQL } from "drizzle-orm";
-import { boolean, customType, index, integer, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
-import { id, timestamps } from "./columns";
+import { boolean, index, integer, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { id, timestamps, tsvector } from "./columns";
 import { users } from "./auth";
 import { tickets } from "./tickets";
 import { ACTION_PROPOSERS, ACTION_STATUSES, ACTION_TYPES, AI_RUN_STATUSES } from "./enums";
 
-// Postgres full-text search vector. Drizzle has no built-in type for it.
-const tsvector = customType<{ data: string }>({
-  dataType() {
-    return "tsvector";
-  },
-});
 
 export const kbArticles = pgTable(
   "kb_articles",

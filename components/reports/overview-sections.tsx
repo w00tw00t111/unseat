@@ -7,6 +7,7 @@ import Link from "next/link";
 import { cache } from "react";
 import { BarList } from "@/components/reports/bar-list";
 import { BreakdownTable, type BreakdownTableRow } from "@/components/reports/breakdown-table";
+import { MetricHelp } from "@/components/reports/metric-help";
 import { StatTile, type Delta } from "@/components/reports/stat-tile";
 import { VolumeChart } from "@/components/reports/volume-chart";
 import { PRIORITY_LABEL, STATUS_LABEL } from "@/components/tickets/chips";
@@ -70,7 +71,19 @@ export async function HeadlineSection({ actor, params }: { actor: Actor; params:
           value={formatCount(o.created)}
           help={help("tickets_created")}
           delta={delta("tickets_created", o.created, po.created)}
-          detail={`${formatCount(o.resolved)} resolved`}
+          detail={
+            <>
+              {formatCount(o.resolved)} resolved · <span data-testid="stat-merged">{formatCount(o.merged)} merged</span>
+              {o.split > 0 && ` · ${formatCount(o.split)} split`}{" "}
+              {/* Merged duplicates sit next to created, so a drop in volume after merging is explained. */}
+              <span className="inline-flex align-middle">
+                <MetricHelp
+                  label="Tickets merged"
+                  help={f.includeMerged || f.isMerged ? "Duplicates combined into another ticket. Merged tickets are included above, as the filters ask." : help("tickets_merged")}
+                />
+              </span>
+            </>
+          }
         />
         <StatTile
           testId="stat-first-response"

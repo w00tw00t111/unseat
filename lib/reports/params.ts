@@ -105,6 +105,11 @@ export function parseFieldFilters(params: SearchParams): FieldFilters {
   if (confidential && confidential in YES_NO) filters.confidential = YES_NO[confidential];
   const due = one(params.due);
   if (DUE_VALUES.includes(due as (typeof DUE_VALUES)[number])) filters.due = due as (typeof DUE_VALUES)[number];
+  // Merged tickets are left out unless ?merged= says otherwise: "any" includes
+  // them (Include merged tickets), "yes" counts only them, "no" only the rest.
+  const merged = one(params.merged);
+  if (merged === "any") filters.includeMerged = true;
+  else if (merged && merged in YES_NO) filters.isMerged = YES_NO[merged];
   const custom: Record<string, string | string[]> = {};
   for (const [key, value] of Object.entries(params)) {
     if (!key.startsWith(CUSTOM_PREFIX)) continue;
@@ -123,6 +128,8 @@ export function appendFieldFilters(q: URLSearchParams, f: FieldFilters): void {
   if (f.isRunbookTask !== undefined) q.set("task", f.isRunbookTask === "any" ? "any" : f.isRunbookTask ? "yes" : "no");
   if (f.confidential !== undefined) q.set("confidential", f.confidential ? "yes" : "no");
   if (f.due) q.set("due", f.due);
+  if (f.isMerged !== undefined) q.set("merged", f.isMerged ? "yes" : "no");
+  else if (f.includeMerged) q.set("merged", "any");
   for (const [key, value] of Object.entries(f.custom ?? {})) {
     for (const v of Array.isArray(value) ? value : [value]) q.append(`${CUSTOM_PREFIX}${key}`, String(v));
   }
@@ -147,6 +154,7 @@ export function reportQuery(p: ReportParams, extra: Record<string, string> = {})
 export function hasFieldFilters(f: ReportFilters): boolean {
   return Boolean(
     f.status || f.priority || f.category || f.channel || f.team || f.assigneeId || f.tag || f.custom ||
-      f.isRunbookTask !== undefined || f.runbookKind || f.runbookState || f.createdVia || f.confidential !== undefined || f.due,
+      f.isRunbookTask !== undefined || f.runbookKind || f.runbookState || f.createdVia || f.confidential !== undefined || f.due ||
+      f.isMerged !== undefined || f.includeMerged,
   );
 }
