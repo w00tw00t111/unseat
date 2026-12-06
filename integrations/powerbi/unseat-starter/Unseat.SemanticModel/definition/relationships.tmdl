@@ -1,0 +1,50 @@
+relationship 8bef70b6-594a-44f9-a6d5-bcbc1c12b7c0
+	fromColumn: tickets.created_date_local
+	toColumn: dates.date
+
+relationship 3541a6be-646b-48f6-af4c-90b160213db7
+	isActive: false
+	fromColumn: tickets.resolved_date_local
+	toColumn: dates.date
+
+relationship f2d0fee7-8585-4236-aa32-364f53e16f06
+	fromColumn: tickets.assignee_id
+	toColumn: agents.user_id
+
+relationship 2988e813-5b56-4804-ab0e-3bf9c93831fa
+	fromColumn: tickets.team_id
+	toColumn: teams.id
+
+relationship c38ce3d7-41c7-4a1f-a36c-52a9d3c371c9
+	fromColumn: tickets.sla_policy_id
+	toColumn: sla_policies.id
+
+relationship 566ec695-c80a-4151-a388-2493d28a943a
+	fromColumn: ticket_events.ticket_id
+	toColumn: tickets.id
+
+relationship 43cb0977-7603-45f7-a4d9-d56ac5fe1e44
+	fromColumn: sla_results.ticket_id
+	toColumn: tickets.id
+
+relationship ad09dc58-207d-4fe6-a69a-ed044ecde0b0
+	fromColumn: ai_runs.ticket_id
+	toColumn: tickets.id
+
+relationship 2668aab1-223e-45f4-a72b-cc0cea8ad577
+	fromColumn: kb_citations.ticket_id
+	toColumn: tickets.id
+
+relationship b5606cae-b5fd-4ff3-a0ff-a2a4263e42f6
+	fromColumn: kb_citations.article_id
+	toColumn: kb_articles.id
+
+relationship 7b56b55f-fb41-4844-aa8a-1f54d7e7d986
+	fromColumn: custom_fields_flat.ticket_id
+	toColumn: tickets.id
+
+relationship b8139126-1f49-4b57-ad0a-26fc32122471
+	fromCardinality: one
+	crossFilteringBehavior: bothDirections
+	fromColumn: ticket_custom.ticket_id
+	toColumn: tickets.id

@@ -1,0 +1,96 @@
+table sla_results
+	lineageTag: fc79d1c4-23cb-4f0f-a553-53b879ea56aa
+
+	column ticket_id
+		dataType: string
+		lineageTag: b118fcaa-44b2-430e-a553-14ebc104677d
+		summarizeBy: none
+		sourceColumn: ticket_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column ticket_number
+		dataType: int64
+		lineageTag: 0bb357a3-595f-4571-a405-fe17d7cf3e4d
+		summarizeBy: none
+		sourceColumn: ticket_number
+
+		annotation SummarizationSetBy = Automatic
+
+	column sla_policy_id
+		dataType: string
+		lineageTag: b5585d23-230d-4baa-aef9-48048f591dcd
+		summarizeBy: none
+		sourceColumn: sla_policy_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column target
+		dataType: string
+		lineageTag: 31e55c58-de97-412d-a786-b9f668a698c4
+		summarizeBy: none
+		sourceColumn: target
+
+		annotation SummarizationSetBy = Automatic
+
+	column due_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: dd47ecd1-834e-4dc7-a53d-ff4e834d8051
+		summarizeBy: none
+		sourceColumn: due_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column warn_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: 6bb6a325-745f-45c1-a083-23f17dee3318
+		summarizeBy: none
+		sourceColumn: warn_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column achieved_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: 4942b201-a5e5-4dac-a0e1-1076a7e10438
+		summarizeBy: none
+		sourceColumn: achieved_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column breached
+		dataType: boolean
+		lineageTag: 2b7594b9-4856-4e30-ade9-58fc8ce07ac9
+		summarizeBy: none
+		sourceColumn: breached
+
+		annotation SummarizationSetBy = Automatic
+
+	column state
+		dataType: string
+		lineageTag: c46e831f-560e-496b-a014-b4a219c1234e
+		summarizeBy: none
+		sourceColumn: state
+
+		annotation SummarizationSetBy = Automatic
+
+	column seconds_to_spare
+		dataType: int64
+		lineageTag: 3fa3d15e-3646-4b2b-a398-a9fdcdb93ef7
+		summarizeBy: sum
+		sourceColumn: seconds_to_spare
+
+		annotation SummarizationSetBy = Automatic
+
+	partition sla_results = m
+		mode: import
+		source =
+				let
+				    Source = PostgreSQL.Database(Server, Database),
+				    reporting_sla_results = Source{[Schema = "reporting", Item = "sla_results"]}[Data]
+				in
+				    reporting_sla_results
+
+	annotation PBI_ResultType = Table

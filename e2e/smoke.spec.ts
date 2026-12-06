@@ -26,15 +26,18 @@ test("the background sweep refuses callers without the cron secret", async ({ re
   expect(response.status()).toBe(401);
 });
 
-test("the background sweep runs SLA checks, runbook checks and pending jobs, and is safe to repeat", async ({ request }) => {
+test("the background sweep runs SLA checks, runbook checks, pending jobs and the reporting view check, and is safe to repeat", async ({ request }) => {
   // e2e/serve.mjs starts the server with this test-only secret.
   const headers = { authorization: "Bearer e2e-only-cron-secret" };
   for (const attempt of [1, 2]) {
     const response = await request.post("/api/internal/sweep", { headers });
     expect(response.status(), `sweep ${attempt}`).toBe(200);
     const body = await response.json();
-    expect(body).toMatchObject({ ok: true, ran: ["sla", "runbooks", "jobs", "attachments"] });
+    expect(body).toMatchObject({ ok: true, ran: ["sla", "runbooks", "jobs", "attachments", "reporting"] });
     expect(body.sla).toMatchObject({ checked: expect.any(Number), breached: expect.any(Number) });
     expect(body.runbooks).toMatchObject({ overdue: expect.any(Number), linksSent: expect.any(Number) });
+    // The reporting views are checked every time; the second run finds nothing to rebuild.
+    expect(body.reporting).toMatchObject({ ownerOk: true, rebuilt: expect.any(Boolean) });
+    if (attempt === 2) expect(body.reporting).toMatchObject({ rebuilt: false, reason: null });
   }
 });

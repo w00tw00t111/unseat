@@ -1,0 +1,29 @@
+table ticket_custom
+	lineageTag: 60767f2c-30d1-41f7-aa41-d56c24b00fcb
+
+	column ticket_id
+		dataType: string
+		lineageTag: e98f23f5-8725-4902-a0b5-d7fb2f0c1874
+		summarizeBy: none
+		sourceColumn: ticket_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column ticket_number
+		dataType: int64
+		lineageTag: 20d5f878-eb34-4b3e-a4a8-8cbcb8d1d249
+		summarizeBy: none
+		sourceColumn: ticket_number
+
+		annotation SummarizationSetBy = Automatic
+
+	partition ticket_custom = m
+		mode: import
+		source =
+				let
+				    Source = PostgreSQL.Database(Server, Database),
+				    reporting_ticket_custom = Source{[Schema = "reporting", Item = "ticket_custom"]}[Data]
+				in
+				    reporting_ticket_custom
+
+	annotation PBI_ResultType = Table

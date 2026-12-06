@@ -1,0 +1,114 @@
+table ai_runs
+	lineageTag: 018153af-4a11-41d3-a68e-1482e808d41b
+
+	column id
+		dataType: string
+		lineageTag: 03c31af7-3b3f-44e8-ad95-e2dbdc8c4b54
+		summarizeBy: none
+		sourceColumn: id
+
+		annotation SummarizationSetBy = Automatic
+
+	column ticket_id
+		dataType: string
+		lineageTag: d436311d-bd18-4b53-abf9-f19efee50123
+		summarizeBy: none
+		sourceColumn: ticket_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column step
+		dataType: string
+		lineageTag: de4c719f-0ee9-4d35-a0cd-59de69519198
+		summarizeBy: none
+		sourceColumn: step
+
+		annotation SummarizationSetBy = Automatic
+
+	column provider
+		dataType: string
+		lineageTag: 293df94f-84af-4ac3-a58c-e6b3cb73851b
+		summarizeBy: none
+		sourceColumn: provider
+
+		annotation SummarizationSetBy = Automatic
+
+	column model
+		dataType: string
+		lineageTag: 6da548e0-5d7c-455b-a25d-e98993f7be39
+		summarizeBy: none
+		sourceColumn: model
+
+		annotation SummarizationSetBy = Automatic
+
+	column input_tokens
+		dataType: int64
+		lineageTag: bbd91d00-091f-4730-a2a5-5fe30f72c6f9
+		summarizeBy: sum
+		sourceColumn: input_tokens
+
+		annotation SummarizationSetBy = Automatic
+
+	column output_tokens
+		dataType: int64
+		lineageTag: b82d49f2-4119-4dd8-ae06-a107857d029a
+		summarizeBy: sum
+		sourceColumn: output_tokens
+
+		annotation SummarizationSetBy = Automatic
+
+	column latency_ms
+		dataType: int64
+		lineageTag: bddeac34-abde-49b7-a826-ac6814d21cb5
+		summarizeBy: sum
+		sourceColumn: latency_ms
+
+		annotation SummarizationSetBy = Automatic
+
+	column status
+		dataType: string
+		lineageTag: 2d1a28b0-16c9-4a14-a458-bfc4dc820089
+		summarizeBy: none
+		sourceColumn: status
+
+		annotation SummarizationSetBy = Automatic
+
+	column created_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: 92a7ce07-56af-499e-a46b-5525ff66d3d5
+		summarizeBy: none
+		sourceColumn: created_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column cost_usd
+		dataType: double
+		formatString: 0.######
+		lineageTag: f13ca3c2-37ed-482d-a9ae-84e563f3b4e1
+		summarizeBy: sum
+		sourceColumn: cost_usd
+
+		annotation SummarizationSetBy = Automatic
+
+	column created_date_local
+		dataType: dateTime
+		formatString: yyyy-mm-dd
+		lineageTag: f2459240-6389-4d41-a4b9-f72318cb1986
+		summarizeBy: none
+		sourceColumn: created_date_local
+
+		annotation UnderlyingDateTimeDataType = Date
+
+		annotation SummarizationSetBy = Automatic
+
+	partition ai_runs = m
+		mode: import
+		source =
+				let
+				    Source = PostgreSQL.Database(Server, Database),
+				    reporting_ai_runs = Source{[Schema = "reporting", Item = "ai_runs"]}[Data]
+				in
+				    reporting_ai_runs
+
+	annotation PBI_ResultType = Table

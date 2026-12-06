@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Report",
+    "displayName": "Unseat"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "3afc3b64-db23-4e51-a920-24e6b01be671"
+  }
+}

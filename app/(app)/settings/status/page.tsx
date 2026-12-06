@@ -12,7 +12,8 @@ export const instant = false;
 export default async function StatusSettingsPage() {
   await connection();
   await requireAdmin();
-  const status = await system.getStatus();
+  // Also checks (and repairs) the generated reporting views, like the sweep.
+  const status = await system.getStatus({ reportingViews: true });
 
   return (
     <section aria-labelledby="status-page-heading">

@@ -13,6 +13,8 @@ export type StatusCheck = {
   detail: string;
   state: CheckState;
   hint: string;
+  /** SQL or a command that fixes it, shown with a copy button. */
+  code?: string;
 };
 
 const DATABASE_HINTS: Record<SystemStatus["database"], string> = {
@@ -96,7 +98,30 @@ export function toStatusChecks(status: SystemStatus): StatusCheck[] {
       state: status.clientIp === "shared" ? "missing" : "ready",
       hint: CLIENT_IP_HINTS[status.clientIp],
     },
+    ...(status.reportingViews ? [reportingViewsCheck(status.reportingViews)] : []),
   ];
+}
+
+function reportingViewsCheck(check: NonNullable<SystemStatus["reportingViews"]>): StatusCheck {
+  const base = { id: "reporting-views", name: "Reporting views", detail: "reporting.ticket_custom" };
+  if (check.state === "ready") {
+    return {
+      ...base,
+      state: "ready",
+      hint: check.rebuilt
+        ? "The custom field columns were out of date and have just been rebuilt."
+        : "Every custom field has its column for Power BI and other reporting tools.",
+    };
+  }
+  if (check.state === "owner_mismatch") {
+    return {
+      ...base,
+      state: "missing",
+      hint: `Reporting views are owned by a different role (${check.owner}), so new custom fields can't get their columns. Run this as ${check.owner} or the server admin:`,
+      code: check.fixSql,
+    };
+  }
+  return { ...base, state: "missing", hint: `Couldn't check the reporting views: ${check.message}` };
 }
 
 const CLIENT_IP_HINTS: Record<SystemStatus["clientIp"], string> = {

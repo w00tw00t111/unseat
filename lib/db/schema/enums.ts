@@ -82,6 +82,7 @@ export const ADMIN_EVENT_ENTITIES = [
   "team",
   "runbook_template",
   "runbook_intake_link",
+  "reporting_access",
 ] as const;
 
 export const TEAM_ROLES = ["member", "lead"] as const;

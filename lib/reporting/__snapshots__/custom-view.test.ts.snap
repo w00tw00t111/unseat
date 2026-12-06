@@ -1,0 +1,51 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`buildTicketCustomViewSql > adds typed columns for every field type 1`] = `
+[
+  "create or replace view reporting.ticket_custom as
+select t.id as ticket_id, t.number as ticket_number,
+       (case when jsonb_typeof(t.custom -> 'asset_tag') = 'string' then t.custom ->> 'asset_tag' end)::text as cf_asset_tag,
+       null::text as cf_notes,
+       (case when jsonb_typeof(t.custom -> 'seats') = 'number' then case when t.custom ->> 'seats' ~ '^-?[0-9]{1,18}$' then (t.custom ->> 'seats')::bigint end end)::bigint as cf_seats,
+       (case when jsonb_typeof(t.custom -> 'cost') = 'number' then (t.custom ->> 'cost')::numeric end)::numeric as cf_cost,
+       (case when jsonb_typeof(t.custom -> 'vip') = 'boolean' then (t.custom ->> 'vip')::boolean end)::boolean as cf_vip,
+       (case when jsonb_typeof(t.custom -> 'due') = 'string' then case when t.custom ->> 'due' ~ '^[1-9][0-9]{3}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$' then case when to_char((left(t.custom ->> 'due', 8) || '01')::date + (right(t.custom ->> 'due', 2)::int - 1), 'YYYY-MM-DD') = t.custom ->> 'due' then (t.custom ->> 'due')::date end end end)::date as cf_due,
+       (case when jsonb_typeof(t.custom -> 'device') = 'string' then t.custom ->> 'device' end)::text as cf_device,
+       (case when jsonb_typeof(t.custom -> 'device') = 'string' then (select o ->> 'label' from public.field_definitions f cross join lateral jsonb_array_elements(case when jsonb_typeof(f.options) = 'array' then f.options else '[]'::jsonb end) o where f.entity = 'ticket' and f.key = 'device' and o ->> 'value' = t.custom ->> 'device' limit 1) end)::text as cf_device_label,
+       (case when jsonb_typeof(t.custom -> 'apps') = 'array' then (select string_agg(coalesce((select o ->> 'label' from public.field_definitions f cross join lateral jsonb_array_elements(case when jsonb_typeof(f.options) = 'array' then f.options else '[]'::jsonb end) o where f.entity = 'ticket' and f.key = 'apps' and o ->> 'value' = e.value limit 1), e.value), '; ' order by e.ord) from jsonb_array_elements_text(t.custom -> 'apps') with ordinality as e(value, ord)) end)::text as cf_apps,
+       (case when jsonb_typeof(t.custom -> 'link') = 'string' then t.custom ->> 'link' end)::text as cf_link,
+       (case when jsonb_typeof(t.custom -> 'owner') = 'string' then case when t.custom ->> 'owner' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then (t.custom ->> 'owner')::uuid end end)::uuid as cf_owner,
+       ((select u.name from public.users u where u.id = (case when jsonb_typeof(t.custom -> 'owner') = 'string' then case when t.custom ->> 'owner' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then (t.custom ->> 'owner')::uuid end end)))::text as cf_owner_name
+from public.tickets t",
+  "comment on view reporting.ticket_custom is 'unseat:fields:c7cdcbb206deca5ef86e2de2d84780ec387ce8ef1eafcf70fcfaf91447e66be4'",
+  "create or replace view reporting_pii.ticket_custom as
+select t.id as ticket_id, t.number as ticket_number,
+       (case when jsonb_typeof(t.custom -> 'asset_tag') = 'string' then t.custom ->> 'asset_tag' end)::text as cf_asset_tag,
+       (case when jsonb_typeof(t.custom -> 'notes') = 'string' then t.custom ->> 'notes' end)::text as cf_notes,
+       (case when jsonb_typeof(t.custom -> 'seats') = 'number' then case when t.custom ->> 'seats' ~ '^-?[0-9]{1,18}$' then (t.custom ->> 'seats')::bigint end end)::bigint as cf_seats,
+       (case when jsonb_typeof(t.custom -> 'cost') = 'number' then (t.custom ->> 'cost')::numeric end)::numeric as cf_cost,
+       (case when jsonb_typeof(t.custom -> 'vip') = 'boolean' then (t.custom ->> 'vip')::boolean end)::boolean as cf_vip,
+       (case when jsonb_typeof(t.custom -> 'due') = 'string' then case when t.custom ->> 'due' ~ '^[1-9][0-9]{3}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$' then case when to_char((left(t.custom ->> 'due', 8) || '01')::date + (right(t.custom ->> 'due', 2)::int - 1), 'YYYY-MM-DD') = t.custom ->> 'due' then (t.custom ->> 'due')::date end end end)::date as cf_due,
+       (case when jsonb_typeof(t.custom -> 'device') = 'string' then t.custom ->> 'device' end)::text as cf_device,
+       (case when jsonb_typeof(t.custom -> 'device') = 'string' then (select o ->> 'label' from public.field_definitions f cross join lateral jsonb_array_elements(case when jsonb_typeof(f.options) = 'array' then f.options else '[]'::jsonb end) o where f.entity = 'ticket' and f.key = 'device' and o ->> 'value' = t.custom ->> 'device' limit 1) end)::text as cf_device_label,
+       (case when jsonb_typeof(t.custom -> 'apps') = 'array' then (select string_agg(coalesce((select o ->> 'label' from public.field_definitions f cross join lateral jsonb_array_elements(case when jsonb_typeof(f.options) = 'array' then f.options else '[]'::jsonb end) o where f.entity = 'ticket' and f.key = 'apps' and o ->> 'value' = e.value limit 1), e.value), '; ' order by e.ord) from jsonb_array_elements_text(t.custom -> 'apps') with ordinality as e(value, ord)) end)::text as cf_apps,
+       (case when jsonb_typeof(t.custom -> 'link') = 'string' then t.custom ->> 'link' end)::text as cf_link,
+       (case when jsonb_typeof(t.custom -> 'owner') = 'string' then case when t.custom ->> 'owner' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then (t.custom ->> 'owner')::uuid end end)::uuid as cf_owner,
+       ((select u.name from public.users u where u.id = (case when jsonb_typeof(t.custom -> 'owner') = 'string' then case when t.custom ->> 'owner' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then (t.custom ->> 'owner')::uuid end end)))::text as cf_owner_name
+from public.tickets t",
+  "comment on view reporting_pii.ticket_custom is 'unseat:fields:c7cdcbb206deca5ef86e2de2d84780ec387ce8ef1eafcf70fcfaf91447e66be4'",
+]
+`;
+
+exports[`buildTicketCustomViewSql > makes both views with just the ticket columns when there are no fields 1`] = `
+[
+  "create or replace view reporting.ticket_custom as
+select t.id as ticket_id, t.number as ticket_number
+from public.tickets t",
+  "comment on view reporting.ticket_custom is 'unseat:fields:ca81e29f9c4f2a580950b86abcacef370cccd645f1834774b0d4045c3d51cd73'",
+  "create or replace view reporting_pii.ticket_custom as
+select t.id as ticket_id, t.number as ticket_number
+from public.tickets t",
+  "comment on view reporting_pii.ticket_custom is 'unseat:fields:ca81e29f9c4f2a580950b86abcacef370cccd645f1834774b0d4045c3d51cd73'",
+]
+`;

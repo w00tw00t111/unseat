@@ -2,7 +2,7 @@
 // app-level rate limit counters.
 
 import { sql } from "drizzle-orm";
-import { boolean, check, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { boolean, check, index, integer, jsonb, numeric, pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 import { id, timestamps } from "./columns";
 import { ADMIN_EVENT_ENTITIES, EVENT_ACTOR_TYPES, FIELD_ENTITIES, FIELD_TYPES } from "./enums";
 
@@ -59,6 +59,10 @@ export const fieldDefinitions = pgTable(
     visibleToRequester: boolean("visible_to_requester").notNull().default(false),
     editableByRequester: boolean("editable_by_requester").notNull().default(false),
     aiFillable: boolean("ai_fillable").notNull().default(false),
+    // Personal data: hidden from the default reporting views (Power BI and
+    // other BI tools) unless an admin shares personal data. Doesn't change
+    // who sees the field in the app. New paragraph fields start true.
+    sensitive: boolean("sensitive").notNull().default(false),
     position: integer("position").notNull().default(0),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
     ...timestamps(),
@@ -68,6 +72,16 @@ export const fieldDefinitions = pgTable(
     check("field_definitions_key_format", sql`${t.key} ~ '^[a-z][a-z0-9_]*$'`),
   ],
 );
+
+// AI prices per million tokens, one row per model, so the reporting views
+// can price AI runs in SQL. Defaults live in code (DEFAULT_PRICES) and admin
+// overrides in settings; the AI service and the sweep copy both here.
+export const aiModelPrices = pgTable("ai_model_prices", {
+  model: text("model").primaryKey(),
+  inputPerMillion: numeric("input_per_million", { mode: "number" }).notNull(),
+  outputPerMillion: numeric("output_per_million", { mode: "number" }).notNull(),
+  ...timestamps(),
+});
 
 // Support addresses. One row today; the table exists for multiple mailboxes later.
 export const mailboxes = pgTable("mailboxes", {

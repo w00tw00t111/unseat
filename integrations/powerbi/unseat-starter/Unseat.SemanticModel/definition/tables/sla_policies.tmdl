@@ -1,0 +1,85 @@
+table sla_policies
+	lineageTag: cd2059ff-0717-45eb-aa51-c1d478381db7
+
+	column id
+		dataType: string
+		lineageTag: 9c0e3fa7-f907-4682-ae21-a7a76656f57c
+		summarizeBy: none
+		sourceColumn: id
+
+		annotation SummarizationSetBy = Automatic
+
+	column name
+		dataType: string
+		lineageTag: 259c208d-c306-489d-a4b8-1bf92c5b2539
+		summarizeBy: none
+		sourceColumn: name
+
+		annotation SummarizationSetBy = Automatic
+
+	column enabled
+		dataType: boolean
+		lineageTag: ff68fdaa-dfc5-4146-aa9a-f6bd02b7ea91
+		summarizeBy: none
+		sourceColumn: enabled
+
+		annotation SummarizationSetBy = Automatic
+
+	column is_default
+		dataType: boolean
+		lineageTag: f18004ca-95d2-4cb4-ab69-e396c0fb70a9
+		summarizeBy: none
+		sourceColumn: is_default
+
+		annotation SummarizationSetBy = Automatic
+
+	column position
+		dataType: int64
+		lineageTag: 02e97a88-48db-480b-a67d-1dfb0b4da829
+		summarizeBy: none
+		sourceColumn: position
+
+		annotation SummarizationSetBy = Automatic
+
+	column calendar_id
+		dataType: string
+		lineageTag: 68c38088-d956-4274-a7c1-342cc4b16b31
+		summarizeBy: none
+		sourceColumn: calendar_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column calendar_name
+		dataType: string
+		lineageTag: 6fd6719e-f69c-4df0-a138-64b7e9b32aaa
+		summarizeBy: none
+		sourceColumn: calendar_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column calendar_timezone
+		dataType: string
+		lineageTag: c7abd8dd-5a5e-4a2e-acef-f45b6d4e296d
+		summarizeBy: none
+		sourceColumn: calendar_timezone
+
+		annotation SummarizationSetBy = Automatic
+
+	column targets
+		dataType: string
+		lineageTag: f2670f5f-b949-4f4c-abbd-1b0c1c3c2e4c
+		summarizeBy: none
+		sourceColumn: targets
+
+		annotation SummarizationSetBy = Automatic
+
+	partition sla_policies = m
+		mode: import
+		source =
+				let
+				    Source = PostgreSQL.Database(Server, Database),
+				    reporting_sla_policies = Source{[Schema = "reporting", Item = "sla_policies"]}[Data]
+				in
+				    reporting_sla_policies
+
+	annotation PBI_ResultType = Table

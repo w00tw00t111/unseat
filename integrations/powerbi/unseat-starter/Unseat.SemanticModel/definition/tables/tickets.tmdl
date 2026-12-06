@@ -1,0 +1,768 @@
+table tickets
+	lineageTag: bba3841c-7369-454b-ad9d-a1c09a26987a
+
+	measure 'Tickets created' =
+			VAR _from = MIN ( dates[date] )
+			VAR _to = MAX ( dates[date] )
+			RETURN
+			    CALCULATE (
+			        DISTINCTCOUNT ( ticket_events[ticket_id] ),
+			        REMOVEFILTERS ( dates ),
+			        ticket_events[type] = "created",
+			        ticket_events[created_date_local] >= _from,
+			        ticket_events[created_date_local] <= _to,
+			        tickets[is_merged] = FALSE (),
+			        tickets[is_runbook_task] = FALSE ()
+			    )
+		formatString: #,0
+		displayFolder: Volume
+		lineageTag: a980f2a6-d066-462c-a9e8-032616e9efae
+
+	measure 'Tickets resolved' =
+			VAR _from = MIN ( dates[date] )
+			VAR _to = MAX ( dates[date] )
+			RETURN
+			    CALCULATE (
+			        COUNTROWS ( tickets ),
+			        REMOVEFILTERS ( dates ),
+			        tickets[status] IN { "resolved", "closed" },
+			        tickets[resolved_date_local] >= _from,
+			        tickets[resolved_date_local] <= _to,
+			        tickets[is_merged] = FALSE (),
+			        tickets[is_runbook_task] = FALSE ()
+			    )
+		formatString: #,0
+		displayFolder: Volume
+		lineageTag: b22cd804-645f-4070-ab18-22e8a5ab40ae
+
+	measure 'Open tickets' =
+			CALCULATE (
+			    COUNTROWS ( tickets ),
+			    REMOVEFILTERS ( dates ),
+			    tickets[is_open] = TRUE (),
+			    tickets[is_merged] = FALSE (),
+			    tickets[is_runbook_task] = FALSE ()
+			)
+		formatString: #,0
+		displayFolder: Volume
+		lineageTag: f9275dff-0dce-45ea-aef0-b527c67007cd
+
+	measure 'Median first response hours' =
+			VAR _from = MIN ( dates[date] )
+			VAR _to = MAX ( dates[date] )
+			VAR _responded =
+			    CALCULATETABLE (
+			        tickets,
+			        REMOVEFILTERS ( dates ),
+			        tickets[first_response_date_local] >= _from,
+			        tickets[first_response_date_local] <= _to,
+			        tickets[is_merged] = FALSE (),
+			        tickets[is_runbook_task] = FALSE ()
+			    )
+			RETURN
+			    IF (
+			        ISEMPTY ( _responded ),
+			        BLANK (),
+			        PERCENTILEX.INC ( _responded, tickets[first_response_seconds], 0.5 ) / 3600
+			    )
+		formatString: #,0.0
+		displayFolder: Response times
+		lineageTag: eb408bbc-7a19-4c08-ac1c-b0ff745e9852
+
+	measure 'P90 first response hours' =
+			VAR _from = MIN ( dates[date] )
+			VAR _to = MAX ( dates[date] )
+			VAR _responded =
+			    CALCULATETABLE (
+			        tickets,
+			        REMOVEFILTERS ( dates ),
+			        tickets[first_response_date_local] >= _from,
+			        tickets[first_response_date_local] <= _to,
+			        tickets[is_merged] = FALSE (),
+			        tickets[is_runbook_task] = FALSE ()
+			    )
+			RETURN
+			    IF (
+			        ISEMPTY ( _responded ),
+			        BLANK (),
+			        PERCENTILEX.INC ( _responded, tickets[first_response_seconds], 0.9 ) / 3600
+			    )
+		formatString: #,0.0
+		displayFolder: Response times
+		lineageTag: b2325773-c964-4875-ae05-e1737812474c
+
+	measure 'Median resolution hours' =
+			VAR _from = MIN ( dates[date] )
+			VAR _to = MAX ( dates[date] )
+			VAR _resolved =
+			    CALCULATETABLE (
+			        tickets,
+			        REMOVEFILTERS ( dates ),
+			        tickets[status] IN { "resolved", "closed" },
+			        tickets[resolved_date_local] >= _from,
+			        tickets[resolved_date_local] <= _to,
+			        tickets[is_merged] = FALSE (),
+			        tickets[is_runbook_task] = FALSE ()
+			    )
+			RETURN
+			    IF (
+			        ISEMPTY ( _resolved ),
+			        BLANK (),
+			        PERCENTILEX.INC ( _resolved, tickets[resolution_seconds], 0.5 ) / 3600
+			    )
+		formatString: #,0.0
+		displayFolder: Response times
+		lineageTag: a8d52440-a5da-4723-ab06-927234ef51b2
+
+	measure 'P90 resolution hours' =
+			VAR _from = MIN ( dates[date] )
+			VAR _to = MAX ( dates[date] )
+			VAR _resolved =
+			    CALCULATETABLE (
+			        tickets,
+			        REMOVEFILTERS ( dates ),
+			        tickets[status] IN { "resolved", "closed" },
+			        tickets[resolved_date_local] >= _from,
+			        tickets[resolved_date_local] <= _to,
+			        tickets[is_merged] = FALSE (),
+			        tickets[is_runbook_task] = FALSE ()
+			    )
+			RETURN
+			    IF (
+			        ISEMPTY ( _resolved ),
+			        BLANK (),
+			        PERCENTILEX.INC ( _resolved, tickets[resolution_seconds], 0.9 ) / 3600
+			    )
+		formatString: #,0.0
+		displayFolder: Response times
+		lineageTag: 3d68df80-059c-4921-a2cf-a383b0ae128f
+
+	measure 'Resolved by AI' =
+			VAR _from = MIN ( dates[date] )
+			VAR _to = MAX ( dates[date] )
+			RETURN
+			    CALCULATE (
+			        COUNTROWS ( tickets ),
+			        REMOVEFILTERS ( dates ),
+			        tickets[status] IN { "resolved", "closed" },
+			        tickets[ai_resolved] = TRUE (),
+			        tickets[resolved_date_local] >= _from,
+			        tickets[resolved_date_local] <= _to,
+			        tickets[is_merged] = FALSE (),
+			        tickets[is_runbook_task] = FALSE ()
+			    )
+		formatString: #,0
+		displayFolder: AI
+		lineageTag: bf754f94-174d-422f-a322-32c77af2cd50
+
+	measure 'Resolved by AI %' =
+			DIVIDE ( [Resolved by AI], [Tickets resolved] )
+		formatString: 0.0%
+		displayFolder: AI
+		lineageTag: 6ee0951e-94ea-4118-a7c3-8361add84649
+
+	measure 'AI cost' =
+			VAR _from = MIN ( dates[date] )
+			VAR _to = MAX ( dates[date] )
+			RETURN
+			    CALCULATE (
+			        SUM ( ai_runs[cost_usd] ),
+			        REMOVEFILTERS ( dates ),
+			        ai_runs[created_date_local] >= _from,
+			        ai_runs[created_date_local] <= _to,
+			        tickets[is_runbook_task] = FALSE ()
+			    )
+		formatString: \$#,0.00
+		displayFolder: AI
+		lineageTag: 25d98a09-d700-4ee1-a602-2a5c14ec4067
+
+	measure 'Reopen rate' =
+			VAR _from = MIN ( dates[date] )
+			VAR _to = MAX ( dates[date] )
+			-- Each ticket's first "resolved" event in range.
+			VAR _resolved =
+			    CALCULATETABLE (
+			        ADDCOLUMNS (
+			            VALUES ( ticket_events[ticket_id] ),
+			            "@first_resolved", CALCULATE ( MIN ( ticket_events[created_at] ) )
+			        ),
+			        REMOVEFILTERS ( dates ),
+			        ticket_events[type] = "resolved",
+			        ticket_events[created_date_local] >= _from,
+			        ticket_events[created_date_local] <= _to,
+			        tickets[is_merged] = FALSE (),
+			        tickets[is_runbook_task] = FALSE ()
+			    )
+			-- Of those, the ones with a "reopened" event afterwards.
+			VAR _reopened =
+			    FILTER (
+			        _resolved,
+			        VAR _id = ticket_events[ticket_id]
+			        VAR _at = [@first_resolved]
+			        RETURN
+			            NOT ISEMPTY (
+			                CALCULATETABLE (
+			                    ticket_events,
+			                    REMOVEFILTERS ( dates ),
+			                    REMOVEFILTERS ( ticket_events ),
+			                    ticket_events[ticket_id] = _id,
+			                    ticket_events[type] = "reopened",
+			                    ticket_events[created_at] > _at
+			                )
+			            )
+			    )
+			RETURN
+			    DIVIDE ( COUNTROWS ( _reopened ), COUNTROWS ( _resolved ) )
+		formatString: 0.0%
+		displayFolder: Quality
+		lineageTag: 9fcd297f-c1c4-4aa8-a8be-095e6420c47a
+
+	measure 'SLA breaches' =
+			VAR _from = MIN ( dates[date] )
+			VAR _to = MAX ( dates[date] )
+			RETURN
+			    CALCULATE (
+			        COUNTROWS ( ticket_events ),
+			        REMOVEFILTERS ( dates ),
+			        ticket_events[type] = "sla_breached",
+			        ticket_events[created_date_local] >= _from,
+			        ticket_events[created_date_local] <= _to,
+			        tickets[is_runbook_task] = FALSE ()
+			    )
+		formatString: #,0
+		displayFolder: SLA
+		lineageTag: 08e26f82-8178-40e6-a6eb-72406bf12176
+
+	measure 'First response SLA %' =
+			VAR _from = MIN ( dates[date] )
+			VAR _to = MAX ( dates[date] )
+			-- Responded, or the due time has passed (seconds_to_spare <= 0). The range
+			-- applies to the earlier of the response and the due time.
+			VAR _eligible =
+			    CALCULATETABLE (
+			        FILTER (
+			            ADDCOLUMNS (
+			                sla_results,
+			                "@range_date",
+			                    VAR _due = RELATED ( tickets[first_response_due_date_local] )
+			                    RETURN
+			                        IF (
+			                            ISBLANK ( sla_results[achieved_at] ),
+			                            _due,
+			                            MIN ( RELATED ( tickets[first_response_date_local] ), _due )
+			                        )
+			            ),
+			            NOT ISBLANK ( sla_results[due_at] )
+			                && ( NOT ISBLANK ( sla_results[achieved_at] ) || sla_results[seconds_to_spare] <= 0 )
+			                && [@range_date] >= _from
+			                && [@range_date] <= _to
+			        ),
+			        REMOVEFILTERS ( dates ),
+			        sla_results[target] = "first_response",
+			        tickets[is_merged] = FALSE (),
+			        tickets[is_runbook_task] = FALSE ()
+			    )
+			VAR _met =
+			    FILTER (
+			        _eligible,
+			        NOT ISBLANK ( sla_results[achieved_at] ) && sla_results[achieved_at] <= sla_results[due_at]
+			    )
+			RETURN
+			    DIVIDE ( COUNTROWS ( _met ), COUNTROWS ( _eligible ) )
+		formatString: 0.0%
+		displayFolder: SLA
+		lineageTag: c24534b1-7db1-4102-a620-edb798c78ad3
+
+	measure 'Resolution SLA %' =
+			VAR _from = MIN ( dates[date] )
+			VAR _to = MAX ( dates[date] )
+			-- Resolved (or closed), or the due time has passed. The range applies to
+			-- the earlier of the resolve and the due time.
+			VAR _eligible =
+			    CALCULATETABLE (
+			        FILTER (
+			            ADDCOLUMNS (
+			                sla_results,
+			                "@done",
+			                    RELATED ( tickets[status] ) IN { "resolved", "closed" }
+			                        && NOT ISBLANK ( sla_results[achieved_at] ),
+			                "@range_date",
+			                    VAR _due = RELATED ( tickets[resolution_due_date_local] )
+			                    RETURN
+			                        IF (
+			                            RELATED ( tickets[status] ) IN { "resolved", "closed" }
+			                                && NOT ISBLANK ( sla_results[achieved_at] ),
+			                            MIN ( RELATED ( tickets[resolved_date_local] ), _due ),
+			                            _due
+			                        )
+			            ),
+			            NOT ISBLANK ( sla_results[due_at] )
+			                && ( [@done] || ( ISBLANK ( sla_results[achieved_at] ) && sla_results[seconds_to_spare] <= 0 ) )
+			                && [@range_date] >= _from
+			                && [@range_date] <= _to
+			        ),
+			        REMOVEFILTERS ( dates ),
+			        sla_results[target] = "resolution",
+			        tickets[is_merged] = FALSE (),
+			        tickets[is_runbook_task] = FALSE ()
+			    )
+			VAR _met =
+			    FILTER ( _eligible, [@done] && sla_results[achieved_at] <= sla_results[due_at] )
+			RETURN
+			    DIVIDE ( COUNTROWS ( _met ), COUNTROWS ( _eligible ) )
+		formatString: 0.0%
+		displayFolder: SLA
+		lineageTag: 7bfce1f7-3f38-49fa-a289-c920b939b8a8
+
+	measure 'KB citations' =
+			VAR _from = MIN ( dates[date] )
+			VAR _to = MAX ( dates[date] )
+			RETURN
+			    CALCULATE (
+			        COUNTROWS ( kb_citations ),
+			        REMOVEFILTERS ( dates ),
+			        kb_citations[created_date_local] >= _from,
+			        kb_citations[created_date_local] <= _to,
+			        tickets[is_runbook_task] = FALSE ()
+			    )
+		formatString: #,0
+		displayFolder: AI
+		lineageTag: 8f0eff2e-9c81-4575-af14-95467d224012
+
+	column id
+		dataType: string
+		lineageTag: 4388df32-bc0b-4481-a1fb-b8edd16618b5
+		summarizeBy: none
+		sourceColumn: id
+
+		annotation SummarizationSetBy = Automatic
+
+	column number
+		dataType: int64
+		lineageTag: d557f7a7-fb0c-4ace-abe5-9ee38e5320c9
+		summarizeBy: none
+		sourceColumn: number
+
+		annotation SummarizationSetBy = Automatic
+
+	column subject
+		dataType: string
+		lineageTag: bacdf9bf-ed0b-4ad6-afda-a22a6f034b89
+		summarizeBy: none
+		sourceColumn: subject
+
+		annotation SummarizationSetBy = Automatic
+
+	column status
+		dataType: string
+		lineageTag: 2747d70b-cab5-4e90-a00d-12f6fbebeff7
+		summarizeBy: none
+		sourceColumn: status
+
+		annotation SummarizationSetBy = Automatic
+
+	column priority
+		dataType: string
+		lineageTag: b970d974-6526-4669-a521-4db76f42fdfa
+		summarizeBy: none
+		sourceColumn: priority
+
+		annotation SummarizationSetBy = Automatic
+
+	column category
+		dataType: string
+		lineageTag: d5f5415c-4365-4d7d-ae6d-63b2599fc416
+		summarizeBy: none
+		sourceColumn: category
+
+		annotation SummarizationSetBy = Automatic
+
+	column channel
+		dataType: string
+		lineageTag: 907bfb95-ad2c-4bc5-a50e-12fcdb172fd2
+		summarizeBy: none
+		sourceColumn: channel
+
+		annotation SummarizationSetBy = Automatic
+
+	column tags_text
+		dataType: string
+		lineageTag: ce6fc425-3076-4c00-abc7-db2d1030d948
+		summarizeBy: none
+		sourceColumn: tags_text
+
+		annotation SummarizationSetBy = Automatic
+
+	column requester_id
+		dataType: string
+		lineageTag: f676779b-d2c1-4149-a536-18a1fd88447e
+		summarizeBy: none
+		sourceColumn: requester_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column requester_domain
+		dataType: string
+		lineageTag: fc7bb36f-bc9c-4597-ab0e-9d1765249cb2
+		summarizeBy: none
+		sourceColumn: requester_domain
+
+		annotation SummarizationSetBy = Automatic
+
+	column assignee_id
+		dataType: string
+		lineageTag: 33e83773-a4eb-4ec5-ae6d-42da222fefd9
+		summarizeBy: none
+		sourceColumn: assignee_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column assignee_name
+		dataType: string
+		lineageTag: 59e97e2e-7157-42de-a10e-23b4e26bd75a
+		summarizeBy: none
+		sourceColumn: assignee_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column team_id
+		dataType: string
+		lineageTag: da913773-026e-42c0-a8c1-0f742f60a93f
+		summarizeBy: none
+		sourceColumn: team_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column team_name
+		dataType: string
+		lineageTag: 40fcd049-883c-4a83-a7c8-e375fd06c12a
+		summarizeBy: none
+		sourceColumn: team_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column ai_state
+		dataType: string
+		lineageTag: e698371f-ec4e-4d40-ab94-27fc9a2b6225
+		summarizeBy: none
+		sourceColumn: ai_state
+
+		annotation SummarizationSetBy = Automatic
+
+	column resolved_by
+		dataType: string
+		lineageTag: f9d461a2-98d9-4809-a47a-18ff2ac77414
+		summarizeBy: none
+		sourceColumn: resolved_by
+
+		annotation SummarizationSetBy = Automatic
+
+	column created_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: 87c7beab-d895-4520-a5ee-ffe3e7652f57
+		summarizeBy: none
+		sourceColumn: created_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column updated_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: 22c77a1d-b619-4aee-a7fb-a882863d81e1
+		summarizeBy: none
+		sourceColumn: updated_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column first_response_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: e2e88284-906e-4f41-a32c-2531239080f0
+		summarizeBy: none
+		sourceColumn: first_response_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column resolved_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: 71ed7e8b-6ba8-4998-a515-6d6cfdcab5c6
+		summarizeBy: none
+		sourceColumn: resolved_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column created_date_local
+		dataType: dateTime
+		formatString: yyyy-mm-dd
+		lineageTag: 2fe58f44-70b4-41a4-aaa9-e51c031018c5
+		summarizeBy: none
+		sourceColumn: created_date_local
+
+		annotation UnderlyingDateTimeDataType = Date
+
+		annotation SummarizationSetBy = Automatic
+
+	column resolved_date_local
+		dataType: dateTime
+		formatString: yyyy-mm-dd
+		lineageTag: 83938fcc-9ca8-4062-a639-d6e11a317a71
+		summarizeBy: none
+		sourceColumn: resolved_date_local
+
+		annotation UnderlyingDateTimeDataType = Date
+
+		annotation SummarizationSetBy = Automatic
+
+	column first_response_seconds
+		dataType: int64
+		lineageTag: 3108b443-c367-42de-affb-262e21c0d11d
+		summarizeBy: sum
+		sourceColumn: first_response_seconds
+
+		annotation SummarizationSetBy = Automatic
+
+	column resolution_seconds
+		dataType: int64
+		lineageTag: d0da03e9-b8b8-4007-abbb-d82890d4245e
+		summarizeBy: sum
+		sourceColumn: resolution_seconds
+
+		annotation SummarizationSetBy = Automatic
+
+	column is_open
+		dataType: boolean
+		lineageTag: 66bb71b0-caa3-4f55-afe6-ca98b7744c7e
+		summarizeBy: none
+		sourceColumn: is_open
+
+		annotation SummarizationSetBy = Automatic
+
+	column sla_policy_id
+		dataType: string
+		lineageTag: afbc305e-1405-4376-a9bd-a135f1fd9c7b
+		summarizeBy: none
+		sourceColumn: sla_policy_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column first_response_due_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: b1164f3e-ee40-4883-ac77-75a7f37f624c
+		summarizeBy: none
+		sourceColumn: first_response_due_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column resolution_due_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: a07b2794-781d-4ed4-ae24-504915df7497
+		summarizeBy: none
+		sourceColumn: resolution_due_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column first_response_warn_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: 00868d0c-89fb-45b4-af30-457e43071f70
+		summarizeBy: none
+		sourceColumn: first_response_warn_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column resolution_warn_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: 2db40c8b-2a48-4bf7-a159-dbcb9c6f72f3
+		summarizeBy: none
+		sourceColumn: resolution_warn_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column first_response_breached
+		dataType: boolean
+		lineageTag: 5df4bbe6-a4f0-43cf-a801-e7c0b5b06fe7
+		summarizeBy: none
+		sourceColumn: first_response_breached
+
+		annotation SummarizationSetBy = Automatic
+
+	column resolution_breached
+		dataType: boolean
+		lineageTag: c636b562-3c67-4395-afd0-51d26234aa45
+		summarizeBy: none
+		sourceColumn: resolution_breached
+
+		annotation SummarizationSetBy = Automatic
+
+	column sla_paused_seconds
+		dataType: int64
+		lineageTag: 0444d45b-3666-4998-a5b8-c64c9ba95b28
+		summarizeBy: sum
+		sourceColumn: sla_paused_seconds
+
+		annotation SummarizationSetBy = Automatic
+
+	column sla_paused_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: 6e405bb4-5a8c-4b61-aa61-ed835b87db8c
+		summarizeBy: none
+		sourceColumn: sla_paused_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column reopen_count
+		dataType: int64
+		lineageTag: a2d55e3c-fff7-433b-a91a-6e4a399a9480
+		summarizeBy: sum
+		sourceColumn: reopen_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column agent_public_replies
+		dataType: int64
+		lineageTag: 3d4949c7-066d-4d2b-a69d-8a216cb2c01d
+		summarizeBy: sum
+		sourceColumn: agent_public_replies
+
+		annotation SummarizationSetBy = Automatic
+
+	column ai_public_replies
+		dataType: int64
+		lineageTag: 84c3da2d-2900-4206-af49-dad9b3992cd2
+		summarizeBy: sum
+		sourceColumn: ai_public_replies
+
+		annotation SummarizationSetBy = Automatic
+
+	column ai_resolved
+		dataType: boolean
+		lineageTag: f33897e7-9a07-4f3c-a1d0-32ef3998563e
+		summarizeBy: none
+		sourceColumn: ai_resolved
+
+		annotation SummarizationSetBy = Automatic
+
+	column merged_into_id
+		dataType: string
+		lineageTag: 12b69467-1282-4861-a2dd-e3727cf500cc
+		summarizeBy: none
+		sourceColumn: merged_into_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column merged_into_number
+		dataType: int64
+		lineageTag: c4c90c46-5eba-4c8d-a044-7acb4685fab1
+		summarizeBy: none
+		sourceColumn: merged_into_number
+
+		annotation SummarizationSetBy = Automatic
+
+	column merged_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: aa5b89c7-f4b0-47eb-a170-829341d16b2e
+		summarizeBy: none
+		sourceColumn: merged_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column is_merged
+		dataType: boolean
+		lineageTag: 74e92d79-d852-4f7c-a7fc-b02b91ec7259
+		summarizeBy: none
+		sourceColumn: is_merged
+
+		annotation SummarizationSetBy = Automatic
+
+	column created_via
+		dataType: string
+		lineageTag: d9ecaf91-a3a2-4508-af8b-3b56e017a069
+		summarizeBy: none
+		sourceColumn: created_via
+
+		annotation SummarizationSetBy = Automatic
+
+	column is_runbook_task
+		dataType: boolean
+		lineageTag: 9e40d200-baf0-4b7b-a915-e0aa6ec332d2
+		summarizeBy: none
+		sourceColumn: is_runbook_task
+
+		annotation SummarizationSetBy = Automatic
+
+	column runbook_id
+		dataType: string
+		lineageTag: 9144578c-e9fe-4810-a4c6-7daec6fde3ab
+		summarizeBy: none
+		sourceColumn: runbook_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column due_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: 6387ae70-3456-436d-a84a-e7dd26ca58f7
+		summarizeBy: none
+		sourceColumn: due_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column confidential
+		dataType: boolean
+		lineageTag: 05badadf-25fa-41ac-a757-7f984dadba62
+		summarizeBy: none
+		sourceColumn: confidential
+
+		annotation SummarizationSetBy = Automatic
+
+	column first_response_date_local
+		dataType: dateTime
+		formatString: yyyy-mm-dd
+		lineageTag: 709844b4-f911-4e62-ab2c-867ee8da786e
+		summarizeBy: none
+		sourceColumn: first_response_date_local
+
+		annotation UnderlyingDateTimeDataType = Date
+
+		annotation SummarizationSetBy = Automatic
+
+	column first_response_due_date_local
+		dataType: dateTime
+		formatString: yyyy-mm-dd
+		lineageTag: 6f7bf5f3-e48d-4218-afba-abb92c728ce6
+		summarizeBy: none
+		sourceColumn: first_response_due_date_local
+
+		annotation UnderlyingDateTimeDataType = Date
+
+		annotation SummarizationSetBy = Automatic
+
+	column resolution_due_date_local
+		dataType: dateTime
+		formatString: yyyy-mm-dd
+		lineageTag: e06c3f0b-b534-48a2-aa47-b9370c1deb26
+		summarizeBy: none
+		sourceColumn: resolution_due_date_local
+
+		annotation UnderlyingDateTimeDataType = Date
+
+		annotation SummarizationSetBy = Automatic
+
+	partition tickets = m
+		mode: import
+		source =
+				let
+				    Source = PostgreSQL.Database(Server, Database),
+				    reporting_tickets = Source{[Schema = "reporting", Item = "tickets"]}[Data],
+				    Removed = Table.RemoveColumns(reporting_tickets, {"tags"})
+				in
+				    Removed
+
+	annotation PBI_ResultType = Table

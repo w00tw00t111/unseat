@@ -1,0 +1,79 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.13.0/schema.json",
+  "name": "main",
+  "position": {
+    "x": 20,
+    "y": 160,
+    "width": 1240,
+    "height": 540,
+    "z": 0
+  },
+  "visual": {
+    "visualType": "tableEx",
+    "query": {
+      "queryState": {
+        "Values": {
+          "projections": [
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "custom_fields_flat"
+                    }
+                  },
+                  "Property": "field_label"
+                }
+              },
+              "queryRef": "custom_fields_flat.field_label",
+              "nativeQueryRef": "field_label"
+            },
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "custom_fields_flat"
+                    }
+                  },
+                  "Property": "value_label"
+                }
+              },
+              "queryRef": "custom_fields_flat.value_label",
+              "nativeQueryRef": "value_label"
+            },
+            {
+              "field": {
+                "Measure": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "tickets"
+                    }
+                  },
+                  "Property": "Tickets created"
+                }
+              },
+              "queryRef": "tickets.Tickets created",
+              "nativeQueryRef": "Tickets created"
+            },
+            {
+              "field": {
+                "Measure": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "tickets"
+                    }
+                  },
+                  "Property": "Open tickets"
+                }
+              },
+              "queryRef": "tickets.Open tickets",
+              "nativeQueryRef": "Open tickets"
+            }
+          ]
+        }
+      }
+    },
+    "drillFilterOtherVisuals": true
+  }
+}

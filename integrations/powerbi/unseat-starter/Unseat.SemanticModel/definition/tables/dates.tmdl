@@ -1,0 +1,98 @@
+table dates
+	dataCategory: Time
+	lineageTag: 1f6df4b4-8847-43fe-a8aa-8cc649a9fe8d
+
+	column date
+		dataType: dateTime
+		formatString: yyyy-mm-dd
+		isKey
+		lineageTag: fac14b9d-c12a-40ca-aea8-fee6def5b04c
+		summarizeBy: none
+		sourceColumn: date
+
+		annotation UnderlyingDateTimeDataType = Date
+
+		annotation SummarizationSetBy = Automatic
+
+	column year
+		dataType: int64
+		lineageTag: af28939d-d12a-4bc9-afe3-29273e44bf21
+		summarizeBy: none
+		sourceColumn: year
+
+		annotation SummarizationSetBy = Automatic
+
+	column quarter
+		dataType: int64
+		lineageTag: be36044c-eae8-4114-aa61-ed3b52f19066
+		summarizeBy: none
+		sourceColumn: quarter
+
+		annotation SummarizationSetBy = Automatic
+
+	column month
+		dataType: int64
+		lineageTag: a3d32ac5-bd28-4a4f-a989-e38c310e9e28
+		summarizeBy: none
+		sourceColumn: month
+
+		annotation SummarizationSetBy = Automatic
+
+	column month_name
+		dataType: string
+		lineageTag: b57227fa-271a-4039-ab73-7ee61ffc7336
+		summarizeBy: none
+		sourceColumn: month_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column iso_year
+		dataType: int64
+		lineageTag: 67fae58a-a37e-4038-ab67-5f84ae7b5ae9
+		summarizeBy: sum
+		sourceColumn: iso_year
+
+		annotation SummarizationSetBy = Automatic
+
+	column iso_week
+		dataType: int64
+		lineageTag: 36cac30d-1358-4b17-af6e-d6e38c5063df
+		summarizeBy: sum
+		sourceColumn: iso_week
+
+		annotation SummarizationSetBy = Automatic
+
+	column day_of_week
+		dataType: int64
+		lineageTag: 0de6c037-026d-4a5e-a92d-bd0de65d0c2c
+		summarizeBy: none
+		sourceColumn: day_of_week
+
+		annotation SummarizationSetBy = Automatic
+
+	column day_name
+		dataType: string
+		lineageTag: b9290339-be94-40e3-aa21-16ed481ccd2c
+		summarizeBy: none
+		sourceColumn: day_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column is_weekend
+		dataType: boolean
+		lineageTag: 9a36b934-34f2-4760-aebb-54feaeeb93d0
+		summarizeBy: none
+		sourceColumn: is_weekend
+
+		annotation SummarizationSetBy = Automatic
+
+	partition dates = m
+		mode: import
+		source =
+				let
+				    Source = PostgreSQL.Database(Server, Database),
+				    reporting_dates = Source{[Schema = "reporting", Item = "dates"]}[Data]
+				in
+				    reporting_dates
+
+	annotation PBI_ResultType = Table

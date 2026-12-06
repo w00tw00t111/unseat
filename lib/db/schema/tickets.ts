@@ -159,7 +159,11 @@ export const messages = pgTable(
     threadKey: text("thread_key"),
     ...timestamps(),
   },
-  (t) => [index("messages_ticket_id_idx").on(t.ticketId, t.createdAt)],
+  (t) => [
+    index("messages_ticket_id_idx").on(t.ticketId, t.createdAt),
+    // The reply counts in reporting.tickets (agent and AI public replies).
+    index("messages_ticket_reply_idx").on(t.ticketId, t.direction, t.visibility, t.authorType),
+  ],
 );
 
 // Files on a message: email attachments, and images shown inside the message

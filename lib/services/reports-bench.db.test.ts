@@ -131,4 +131,28 @@ describe.skipIf(process.env.REPORTS_BENCH !== "1")("reports benchmark", () => {
       await time("overview, filtered by custom field", () => reports.overview(actor, { ...f, custom: { device_type: "laptop" } }));
     }
   }, 600_000);
+
+  // What a BI tool runs: a full load and a "last 30 days" load of the two
+  // fact views. Prints each plan's time and any sequential scan on messages
+  // or ticket_events, which would mean a full table read per ticket.
+  it("explains the reporting views", async () => {
+    const db = (await import("@/lib/db/client")).getDb();
+    const queries = {
+      "reporting.tickets, all": sql`select * from reporting.tickets`,
+      "reporting.tickets, last 30 days": sql`select * from reporting.tickets where created_at >= now() - interval '30 days'`,
+      "reporting.ticket_events, all": sql`select * from reporting.ticket_events`,
+      "reporting.ticket_events, last 30 days": sql`select * from reporting.ticket_events where created_at >= now() - interval '30 days'`,
+    };
+    for (const [label, query] of Object.entries(queries)) {
+      await db.execute(query); // warm up
+      const rows = (await db.execute(sql`explain (analyze, buffers, format text) ${query}`)) as unknown as Record<string, string>[];
+      const plan = rows.map((r) => r["QUERY PLAN"]);
+      const scans = plan.filter((line) => /Seq Scan on (messages|ticket_events)/.test(line)).map((line) => line.trim());
+      const start = performance.now();
+      const result = (await db.execute(query)) as unknown as unknown[];
+      report(`${label.padEnd(40)} ${plan.at(-1)?.trim()}   fetched ${result.length} rows in ${(performance.now() - start).toFixed(0)} ms`);
+      for (const line of scans) report(`   ${line}`);
+      if (process.env.REPORTS_BENCH_PLANS === "1") for (const line of plan) report(`   | ${line}`);
+    }
+  }, 600_000);
 });

@@ -68,6 +68,21 @@ export const SetupSettings = z.object({
   demoData: z.boolean(),
 });
 
+/**
+ * Settings, Reporting (v1.4): bookkeeping about the read-only reporting role.
+ * The password is never stored anywhere; Postgres keeps only its SCRAM
+ * verifier. Whether personal data is shared is read from Postgres itself.
+ */
+export const ReportingAccessSettings = z.object({
+  /** ISO timestamps of when Unseat created the role and last set its password. */
+  createdAt: z.string().nullable(),
+  rotatedAt: z.string().nullable(),
+  /** What the admin last chose for the reporting_pii views. */
+  piiShared: z.boolean(),
+  /** ISO timestamp the password stops working (Postgres "valid until"), or null. */
+  expiresAt: z.string().nullable().default(null),
+});
+
 type Definition<S extends z.ZodType> = {
   schema: S;
   default: z.infer<S>;
@@ -101,6 +116,10 @@ export const SETTINGS = {
   aiSuggestions: define({
     schema: AiSuggestionSettings,
     default: { suggestDuplicates: true, suggestSplits: true, mergeThreshold: 0.75 },
+  }),
+  reporting: define({
+    schema: ReportingAccessSettings,
+    default: { createdAt: null, rotatedAt: null, piiShared: false, expiresAt: null },
   }),
   setup: define({
     schema: SetupSettings,

@@ -1,0 +1,79 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.13.0/schema.json",
+  "name": "main",
+  "position": {
+    "x": 20,
+    "y": 160,
+    "width": 610,
+    "height": 540,
+    "z": 0
+  },
+  "visual": {
+    "visualType": "tableEx",
+    "query": {
+      "queryState": {
+        "Values": {
+          "projections": [
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "agents"
+                    }
+                  },
+                  "Property": "name"
+                }
+              },
+              "queryRef": "agents.name",
+              "nativeQueryRef": "name"
+            },
+            {
+              "field": {
+                "Measure": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "tickets"
+                    }
+                  },
+                  "Property": "Open tickets"
+                }
+              },
+              "queryRef": "tickets.Open tickets",
+              "nativeQueryRef": "Open tickets"
+            },
+            {
+              "field": {
+                "Measure": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "tickets"
+                    }
+                  },
+                  "Property": "Tickets resolved"
+                }
+              },
+              "queryRef": "tickets.Tickets resolved",
+              "nativeQueryRef": "Tickets resolved"
+            },
+            {
+              "field": {
+                "Measure": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "tickets"
+                    }
+                  },
+                  "Property": "Median first response hours"
+                }
+              },
+              "queryRef": "tickets.Median first response hours",
+              "nativeQueryRef": "Median first response hours"
+            }
+          ]
+        }
+      }
+    },
+    "drillFilterOtherVisuals": true
+  }
+}

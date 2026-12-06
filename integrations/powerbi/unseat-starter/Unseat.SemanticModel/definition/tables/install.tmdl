@@ -1,0 +1,54 @@
+table install
+	lineageTag: cf03ee5b-2196-40aa-aac4-bd4adf0f8c1f
+
+	column install_id
+		dataType: string
+		lineageTag: 908a6e63-7876-4f2e-a2c9-87abbaee031b
+		summarizeBy: none
+		sourceColumn: install_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column org_name
+		dataType: string
+		lineageTag: cf70a81e-8471-4e3e-a2cb-f2b8f9236fab
+		summarizeBy: none
+		sourceColumn: org_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column timezone
+		dataType: string
+		lineageTag: 29584fb8-dd07-44f7-a4fc-18dabc669cd1
+		summarizeBy: none
+		sourceColumn: timezone
+
+		annotation SummarizationSetBy = Automatic
+
+	column unseat_version
+		dataType: string
+		lineageTag: 5aed3cff-3638-44cd-afda-9be77947beff
+		summarizeBy: none
+		sourceColumn: unseat_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column generated_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: a3e3b4b0-37cc-4950-a461-f895dfd0f037
+		summarizeBy: none
+		sourceColumn: generated_at
+
+		annotation SummarizationSetBy = Automatic
+
+	partition install = m
+		mode: import
+		source =
+				let
+				    Source = PostgreSQL.Database(Server, Database),
+				    reporting_install = Source{[Schema = "reporting", Item = "install"]}[Data]
+				in
+				    reporting_install
+
+	annotation PBI_ResultType = Table

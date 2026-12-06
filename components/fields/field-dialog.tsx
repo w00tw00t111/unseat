@@ -19,7 +19,7 @@ import { possibleParents } from "@/lib/fields/chain";
 import { parsePastedOptions } from "@/lib/fields/paste";
 import type { FieldDefinitionDto } from "@/lib/services/fields";
 import { cn } from "@/lib/utils";
-import { FLAGS, OPTION_TYPES, TYPE_LABEL, type FlagKey } from "./field-types";
+import { defaultSensitive, FLAGS, OPTION_TYPES, TYPE_LABEL, type FlagKey } from "./field-types";
 
 type OptionDraft = { id: string; value?: string; label: string; parent?: string };
 
@@ -62,7 +62,10 @@ export function FieldDialog({
     requiredForAgents: field?.requiredForAgents ?? false,
     visibleToRequester: field?.visibleToRequester ?? false,
     editableByRequester: field?.editableByRequester ?? false,
+    sensitive: field?.sensitive ?? defaultSensitive(field?.type ?? "dropdown"),
   });
+  /** Until the admin flips "Personal data" on a new field, it follows the type's default. */
+  const [sensitiveTouched, setSensitiveTouched] = useState(Boolean(field));
   const [issues, setIssues] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [confirmArchive, setConfirmArchive] = useState(false);
@@ -150,7 +153,8 @@ export function FieldDialog({
       } else setError(result.message);
     });
 
-  const setFlag = (key: FlagKey, on: boolean) =>
+  const setFlag = (key: FlagKey, on: boolean) => {
+    if (key === "sensitive") setSensitiveTouched(true);
     setFlags((current) => ({
       ...current,
       [key]: on,
@@ -158,6 +162,7 @@ export function FieldDialog({
       ...(key === "editableByRequester" && on ? { visibleToRequester: true } : {}),
       ...(key === "visibleToRequester" && !on ? { editableByRequester: false } : {}),
     }));
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -210,7 +215,11 @@ export function FieldDialog({
               id={`${ids}-type`}
               value={type}
               disabled={Boolean(field)}
-              onChange={(e) => setType(e.target.value as FieldDefinitionDto["type"])}
+              onChange={(e) => {
+                const next = e.target.value as FieldDefinitionDto["type"];
+                setType(next);
+                if (!sensitiveTouched) setFlags((current) => ({ ...current, sensitive: defaultSensitive(next) }));
+              }}
               aria-describedby={`${ids}-type-hint`}
             >
               {Object.entries(TYPE_LABEL).map(([value, text]) => (

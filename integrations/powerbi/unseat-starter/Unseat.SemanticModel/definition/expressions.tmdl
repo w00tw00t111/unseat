@@ -1,0 +1,9 @@
+expression Server = "localhost:5432" meta [IsParameterQuery = true, Type = "Text", IsParameterQueryRequired = true]
+	lineageTag: 616ca9ef-ccaa-4f8c-a579-888dd95e9706
+
+	annotation PBI_ResultType = Text
+
+expression Database = "unseat" meta [IsParameterQuery = true, Type = "Text", IsParameterQueryRequired = true]
+	lineageTag: 8d2b426b-c7af-4d6f-a69e-fe18ac5a3518
+
+	annotation PBI_ResultType = Text

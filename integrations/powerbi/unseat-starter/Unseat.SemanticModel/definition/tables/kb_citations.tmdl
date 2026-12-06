@@ -1,0 +1,74 @@
+table kb_citations
+	lineageTag: 8cada134-1bcf-4f40-a1bf-bb3a042fbd21
+
+	column ai_run_id
+		dataType: string
+		lineageTag: d9f87972-18ba-4c68-a3ea-b40858194c44
+		summarizeBy: none
+		sourceColumn: ai_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column ticket_id
+		dataType: string
+		lineageTag: ebbe71bb-14f2-4684-af84-df2a9b2d13d5
+		summarizeBy: none
+		sourceColumn: ticket_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column article_id
+		dataType: string
+		lineageTag: e0e563af-655b-455a-aa7f-b98ade6970ae
+		summarizeBy: none
+		sourceColumn: article_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column decision
+		dataType: string
+		lineageTag: 695f997a-f96e-44ef-a172-3f8618b51792
+		summarizeBy: none
+		sourceColumn: decision
+
+		annotation SummarizationSetBy = Automatic
+
+	column confidence
+		dataType: double
+		formatString: 0.######
+		lineageTag: f36ed949-ac35-44fa-a753-9f7c527ee4ce
+		summarizeBy: sum
+		sourceColumn: confidence
+
+		annotation SummarizationSetBy = Automatic
+
+	column created_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: 94f40832-d24e-4ca2-a6ff-f0492fab5277
+		summarizeBy: none
+		sourceColumn: created_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column created_date_local
+		dataType: dateTime
+		formatString: yyyy-mm-dd
+		lineageTag: a4247f71-e3f1-40ad-a43c-ae9fdddc1df3
+		summarizeBy: none
+		sourceColumn: created_date_local
+
+		annotation UnderlyingDateTimeDataType = Date
+
+		annotation SummarizationSetBy = Automatic
+
+	partition kb_citations = m
+		mode: import
+		source =
+				let
+				    Source = PostgreSQL.Database(Server, Database),
+				    reporting_kb_citations = Source{[Schema = "reporting", Item = "kb_citations"]}[Data]
+				in
+				    reporting_kb_citations
+
+	annotation PBI_ResultType = Table

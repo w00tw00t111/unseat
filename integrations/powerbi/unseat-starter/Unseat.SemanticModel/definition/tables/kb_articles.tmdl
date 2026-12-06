@@ -1,0 +1,71 @@
+table kb_articles
+	lineageTag: aa899407-32c7-4d66-a01e-142ac090b3df
+
+	column id
+		dataType: string
+		lineageTag: ca963160-b4ed-4433-aaa9-80c95d6f831d
+		summarizeBy: none
+		sourceColumn: id
+
+		annotation SummarizationSetBy = Automatic
+
+	column title
+		dataType: string
+		lineageTag: bb9300cd-173b-4a6c-ad6d-002afef88269
+		summarizeBy: none
+		sourceColumn: title
+
+		annotation SummarizationSetBy = Automatic
+
+	column published
+		dataType: boolean
+		lineageTag: 59b92a6a-ebc4-4321-af9f-e96dccfed807
+		summarizeBy: none
+		sourceColumn: published
+
+		annotation SummarizationSetBy = Automatic
+
+	column author_id
+		dataType: string
+		lineageTag: 077935f4-559c-4f0a-ac1b-fc9bb059293e
+		summarizeBy: none
+		sourceColumn: author_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column created_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: 3c7c5ae2-d2b6-4a45-a9ab-9d6d55a692c8
+		summarizeBy: none
+		sourceColumn: created_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column updated_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: 098d5a52-8c50-4272-a096-a579eb062432
+		summarizeBy: none
+		sourceColumn: updated_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column word_count
+		dataType: int64
+		lineageTag: 1c279fb8-71ee-4125-aa77-76e1c1ab9719
+		summarizeBy: sum
+		sourceColumn: word_count
+
+		annotation SummarizationSetBy = Automatic
+
+	partition kb_articles = m
+		mode: import
+		source =
+				let
+				    Source = PostgreSQL.Database(Server, Database),
+				    reporting_kb_articles = Source{[Schema = "reporting", Item = "kb_articles"]}[Data]
+				in
+				    reporting_kb_articles
+
+	annotation PBI_ResultType = Table

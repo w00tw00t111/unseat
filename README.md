@@ -10,10 +10,11 @@ Unseat is an open-source helpdesk for IT teams. Requests arrive by email. The AI
 
 - **Email in, email out.** Each new email opens a ticket. Replies thread onto the right ticket by their email headers or the `[#123]` in the subject. Agents can answer from the app or straight from their mail client.
 - **AI triage you can see.** The AI sets category, priority and any field you mark as AI-fillable, writes a one-line summary, and either drafts a reply or (only if an admin turns on auto-send, and only above the confidence threshold) answers from a published knowledge base article. Every step is logged on the ticket with its model, time taken and tokens. The AI cost report turns tokens into dollars, using prices you can edit in Settings › AI.
-- **Custom fields.** Ten field types, from dropdowns to dates. Every field, built-in or custom, can be filtered, reported on and used in rules.
+- **Custom fields.** Ten field types, from dropdowns to dates. Every field, built-in or custom, can be filtered, reported on and used in rules. Mark a field as **Personal data** and its values stay out of Power BI and other reporting tools unless an admin shares personal data ([details](docs/reporting-views.md#the-personal-data-flag-on-custom-fields)).
 - **Workflows.** "When a ticket is created, if the subject contains VPN, then tag it and assign Sam." Check a rule against recent tickets before you save it. Rules run once per event, even when a job is retried.
 - **SLAs.** Response and resolution targets per priority, measured in business hours. Tickets warn at 75% of the target, and breaches escalate to the assignee and then to admins, each exactly once.
 - **Reports.** Volume, backlog by age, workload, first response and resolution times, AI-resolved rate, SLA compliance and AI cost, broken down by any field, exportable as CSV. Read-only SQL views (`reporting.*`) let Power BI or Metabase connect directly.
+  Power BI: [connect it](docs/power-bi.md) in a few clicks from Settings › Reporting, start from the [starter model](integrations/powerbi/README.md), or [build the model yourself](docs/power-bi-model-guide.md).
 - **Knowledge base.** Markdown articles with full-text search. Published articles get a public link the AI can cite.
 
 ## What the AI may and may not do

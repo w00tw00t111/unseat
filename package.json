@@ -12,7 +12,8 @@
     "test:db": "vitest run --config vitest.db.config.ts",
     "e2e": "playwright test",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "node --env-file-if-exists=.env.local db/migrate.mjs"
+    "db:migrate": "node --env-file-if-exists=.env.local db/migrate.mjs",
+    "powerbi:starter": "node integrations/powerbi/build-starter.mjs"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.115",

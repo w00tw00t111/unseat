@@ -68,4 +68,19 @@ describe("toStatusChecks", () => {
       expect(toStatusChecks({ ...nothing, clientIp }).find((c) => c.id === "client-ip")!.state).toBe("ready");
     }
   });
+
+  it("shows the reporting views row only when it was checked, with the owner fix", () => {
+    expect(toStatusChecks(nothing).some((c) => c.id === "reporting-views")).toBe(false);
+    const ready = toStatusChecks({ ...nothing, reportingViews: { state: "ready", rebuilt: false } }).at(-1)!;
+    expect(ready).toMatchObject({ id: "reporting-views", state: "ready" });
+
+    const fixSql = 'alter view reporting.ticket_custom owner to "unseat";';
+    const wrong = toStatusChecks({
+      ...nothing,
+      reportingViews: { state: "owner_mismatch", owner: "postgres", appRole: "unseat", fixSql },
+    }).at(-1)!;
+    expect(wrong.state).toBe("missing");
+    expect(wrong.hint).toContain("Reporting views are owned by a different role (postgres)");
+    expect(wrong.code).toBe(fixSql);
+  });
 });

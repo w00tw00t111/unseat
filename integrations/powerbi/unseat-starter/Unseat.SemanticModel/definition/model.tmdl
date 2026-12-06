@@ -1,0 +1,26 @@
+model Model
+	culture: en-US
+	defaultPowerBIDataSourceVersion: powerBI_V3
+	sourceQueryCulture: en-US
+	dataAccessOptions
+		legacyRedirects
+		returnErrorValuesAsNull
+
+annotation PBI_QueryOrder = ["Server","Database","tickets","ticket_events","sla_results","ai_runs","kb_citations","dates","agents","teams","sla_policies","kb_articles","custom_field_options","install","ticket_custom","custom_fields_flat"]
+
+annotation __PBI_TimeIntelligenceEnabled = 0
+
+ref table tickets
+ref table ticket_events
+ref table sla_results
+ref table ai_runs
+ref table kb_citations
+ref table dates
+ref table agents
+ref table teams
+ref table sla_policies
+ref table kb_articles
+ref table custom_field_options
+ref table install
+ref table ticket_custom
+ref table custom_fields_flat

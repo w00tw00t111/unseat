@@ -1,0 +1,137 @@
+table ticket_events
+	lineageTag: 16681b5f-159a-46e1-ada5-bb4f2d2abcf5
+
+	column id
+		dataType: string
+		lineageTag: e145d1e2-384b-4976-afd4-40ab6c5c7bc8
+		summarizeBy: none
+		sourceColumn: id
+
+		annotation SummarizationSetBy = Automatic
+
+	column ticket_id
+		dataType: string
+		lineageTag: c443127f-0af8-4d03-a4fe-33946239a946
+		summarizeBy: none
+		sourceColumn: ticket_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column ticket_number
+		dataType: int64
+		lineageTag: 0cc2e24d-aa34-49fd-a541-0b597b2c5c7f
+		summarizeBy: none
+		sourceColumn: ticket_number
+
+		annotation SummarizationSetBy = Automatic
+
+	column type
+		dataType: string
+		lineageTag: dabd0e3e-b083-4667-aa75-a93b30127f97
+		summarizeBy: none
+		sourceColumn: type
+
+		annotation SummarizationSetBy = Automatic
+
+	column actor_type
+		dataType: string
+		lineageTag: 9f275483-8984-420e-a511-2c78c3bdbc05
+		summarizeBy: none
+		sourceColumn: actor_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column actor_id
+		dataType: string
+		lineageTag: ca0211b0-d200-4e73-a73f-f29dd12c9f96
+		summarizeBy: none
+		sourceColumn: actor_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column field
+		dataType: string
+		lineageTag: 3716ecee-74c2-41eb-a7c1-9d3bf08ab826
+		summarizeBy: none
+		sourceColumn: field
+
+		annotation SummarizationSetBy = Automatic
+
+	column old_value
+		dataType: string
+		lineageTag: add781d7-b3d4-430c-af99-53197730af30
+		summarizeBy: none
+		sourceColumn: old_value
+
+		annotation SummarizationSetBy = Automatic
+
+	column new_value
+		dataType: string
+		lineageTag: f1abbde8-9aa4-4c86-a310-8becfabcd224
+		summarizeBy: none
+		sourceColumn: new_value
+
+		annotation SummarizationSetBy = Automatic
+
+	column meta
+		dataType: string
+		lineageTag: 391ac943-9b17-4ac8-a141-0c45f427ac80
+		summarizeBy: none
+		sourceColumn: meta
+
+		annotation SummarizationSetBy = Automatic
+
+	column created_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: 7d678eca-d102-4da3-adf3-1af7310fb0ca
+		summarizeBy: none
+		sourceColumn: created_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column actor_name
+		dataType: string
+		lineageTag: 18d0609e-44d7-4146-ad95-1fb05b776252
+		summarizeBy: none
+		sourceColumn: actor_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column created_date_local
+		dataType: dateTime
+		formatString: yyyy-mm-dd
+		lineageTag: cb0aa9d3-76f2-4357-a715-e698aaf34041
+		summarizeBy: none
+		sourceColumn: created_date_local
+
+		annotation UnderlyingDateTimeDataType = Date
+
+		annotation SummarizationSetBy = Automatic
+
+	column old_value_text
+		dataType: string
+		lineageTag: 7fc1be05-91a3-434a-af9f-30f2334620cf
+		summarizeBy: none
+		sourceColumn: old_value_text
+
+		annotation SummarizationSetBy = Automatic
+
+	column new_value_text
+		dataType: string
+		lineageTag: b54ff901-243d-4142-a8d5-fef851076e6c
+		summarizeBy: none
+		sourceColumn: new_value_text
+
+		annotation SummarizationSetBy = Automatic
+
+	partition ticket_events = m
+		mode: import
+		source =
+				let
+				    Source = PostgreSQL.Database(Server, Database),
+				    reporting_ticket_events = Source{[Schema = "reporting", Item = "ticket_events"]}[Data]
+				in
+				    reporting_ticket_events
+
+	annotation PBI_ResultType = Table

@@ -16,6 +16,7 @@ const SECTIONS = [
   { href: "/settings/sla", label: "SLAs" },
   { href: "/settings/runbooks", label: "Runbooks" },
   { href: "/settings/ai", label: "AI" },
+  { href: "/settings/reporting", label: "Reporting" },
   { href: "/settings/status", label: "Status" },
 ];
 

@@ -10,6 +10,7 @@ import { isEmailConfigured } from "@/lib/adapters/email";
 import { getDb, isDatabaseConfigured } from "@/lib/db/client";
 import { clientIpConfigFromEnv, clientIpSource, type ClientIpSource } from "@/lib/auth/client-ip";
 import { getSetting } from "@/lib/settings";
+import { ensureReportingViews } from "./reporting-views";
 
 export type DatabaseState = "not_configured" | "unreachable" | "not_migrated" | "ready";
 
@@ -27,7 +28,14 @@ export type SystemStatus = {
   setupTokenRequired: boolean; // SETUP_TOKEN locks /setup
   /** Where sign-in rate limits get each visitor's IP; "shared" = one bucket for everyone. */
   clientIp: ClientIpSource;
+  /** The generated reporting views. Only checked on /settings/status (it can rebuild them). */
+  reportingViews?: ReportingViewsCheck;
 };
+
+export type ReportingViewsCheck =
+  | { state: "ready"; rebuilt: boolean }
+  | { state: "owner_mismatch"; owner: string; appRole: string; fixSql: string }
+  | { state: "error"; message: string };
 
 /** Postgres error code for "table does not exist". */
 const UNDEFINED_TABLE = "42P01";
@@ -66,9 +74,10 @@ async function aiKeySaved(database: DatabaseState): Promise<boolean> {
   }
 }
 
-export async function getStatus(): Promise<SystemStatus> {
+export async function getStatus(options: { reportingViews?: boolean } = {}): Promise<SystemStatus> {
   const db = await checkDatabase();
   return {
+    ...(options.reportingViews && db.database === "ready" ? { reportingViews: await checkReportingViews() } : {}),
     ...db,
     email: isEmailConfigured(),
     emailDriver: emailDriver(),
@@ -80,6 +89,23 @@ export async function getStatus(): Promise<SystemStatus> {
     setupTokenRequired: Boolean(process.env.SETUP_TOKEN),
     clientIp: clientIpSource(clientIpConfigFromEnv()),
   };
+}
+
+/**
+ * Same self-heal as the sweep: rebuilds the ticket_custom views if they
+ * drifted from the custom fields. The app's database role must own them to
+ * replace them; when it doesn't, say so with the SQL that fixes it.
+ */
+async function checkReportingViews(): Promise<ReportingViewsCheck> {
+  try {
+    const result = await ensureReportingViews();
+    if (!result.ownerOk) {
+      return { state: "owner_mismatch", owner: result.owner ?? "", appRole: result.appRole, fixSql: result.fixSql ?? "" };
+    }
+    return { state: "ready", rebuilt: result.rebuilt };
+  } catch (err) {
+    return { state: "error", message: (err as Error).message ?? "Unknown error" };
+  }
 }
 
 /** Liveness and readiness for Docker HEALTHCHECK and Azure probes. */

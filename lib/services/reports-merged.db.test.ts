@@ -219,8 +219,11 @@ describe("reports: merged tickets", () => {
       ((await db.execute(sql`select column_name from information_schema.columns where table_schema = 'reporting' and table_name = ${view} order by ordinal_position`)) as unknown as {
         column_name: string;
       }[]).map((c) => c.column_name);
-    // New columns sit at the end of reporting.tickets (views are a contract).
-    expect((await columns("tickets")).slice(-5)).toEqual(["merged_into_id", "merged_into_number", "merged_at", "is_merged", "created_via"]);
+    // The merge columns stay together, in this order, in reporting.tickets (views
+    // are a contract). Reporting v2 recreated the view and added columns after them.
+    const ticketColumns = await columns("tickets");
+    const mergeStart = ticketColumns.indexOf("merged_into_id");
+    expect(ticketColumns.slice(mergeStart, mergeStart + 5)).toEqual(["merged_into_id", "merged_into_number", "merged_at", "is_merged", "created_via"]);
     expect(await columns("ticket_links")).toEqual(["id", "source_id", "source_number", "target_id", "target_number", "type", "created_by_type", "created_at", "removed_at"]);
     expect(await columns("ticket_merges")).toEqual(["id", "primary_id", "secondary_id", "actor_type", "from_ai_suggestion", "moved_message_count", "created_at", "unmerged_at"]);
     for (const view of ["ticket_links", "ticket_merges"]) {

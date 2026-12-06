@@ -1,0 +1,46 @@
+table agents
+	lineageTag: 540eb8e2-83ba-417a-afb1-88bd525b7542
+
+	column user_id
+		dataType: string
+		lineageTag: 2aa10d81-a6d3-4aa4-ac8b-16ab005a0994
+		summarizeBy: none
+		sourceColumn: user_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column name
+		dataType: string
+		lineageTag: a205686e-4c4c-4060-a5be-bfd62ba0b26b
+		summarizeBy: none
+		sourceColumn: name
+
+		annotation SummarizationSetBy = Automatic
+
+	column role
+		dataType: string
+		lineageTag: c3006d42-1ab0-49bb-a998-a8fd07714a75
+		summarizeBy: none
+		sourceColumn: role
+
+		annotation SummarizationSetBy = Automatic
+
+	column created_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: cddab160-cfb0-45ab-abfe-4e8f13941e8d
+		summarizeBy: none
+		sourceColumn: created_at
+
+		annotation SummarizationSetBy = Automatic
+
+	partition agents = m
+		mode: import
+		source =
+				let
+				    Source = PostgreSQL.Database(Server, Database),
+				    reporting_agents = Source{[Schema = "reporting", Item = "agents"]}[Data]
+				in
+				    reporting_agents
+
+	annotation PBI_ResultType = Table

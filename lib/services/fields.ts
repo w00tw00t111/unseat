@@ -13,6 +13,9 @@
 //   never changes, at most three levels, dropdowns only. A parent option that
 //   still has child options can't be removed, and a parent field can't be
 //   archived while an active child depends on it.
+// - A field marked "Personal data" (sensitive) is hidden from BI tools unless
+//   an admin shares personal data. Adding a field or flipping the flag
+//   rebuilds the typed reporting views in the same transaction.
 // Every change is recorded in admin_events.
 
 import "server-only";
@@ -26,8 +29,10 @@ import type { FieldOption } from "@/lib/db/schema/admin";
 import { FIELD_ENTITIES, FIELD_TYPES } from "@/lib/db/schema/enums";
 import { NotFound, ValidationFailed } from "@/lib/errors";
 import { chainDepth, MAX_CHAIN_DEPTH } from "@/lib/fields/chain";
+import { defaultSensitive } from "@/lib/fields/sensitive";
 import { slugifyFieldKey, uniqueFieldKey } from "@/lib/fields/slug";
 import { writeAdminEvent } from "@/lib/settings";
+import { rebuildReportingCustomViews } from "./reporting-views";
 import { parseInput } from "./shared";
 
 export { seedDemoFields } from "./fields-demo";
@@ -48,6 +53,8 @@ export type FieldDefinitionDto = {
   visibleToRequester: boolean;
   editableByRequester: boolean;
   aiFillable: boolean;
+  /** Personal data: hidden from Power BI and other reporting tools unless an admin shares it. */
+  sensitive: boolean;
   position: number;
   archived: boolean;
 };
@@ -90,6 +97,12 @@ export const SaveFieldInput = z.object({
   visibleToRequester: z.boolean().default(false),
   editableByRequester: z.boolean().default(false),
   aiFillable: z.boolean().default(false),
+  /**
+   * Personal data, hidden from reporting tools unless shared. Left out: a new
+   * field gets the default for its type (on for paragraphs, which hold free
+   * text from people) and an existing field keeps what it has.
+   */
+  sensitive: z.boolean().optional(),
 });
 
 export const ArchiveFieldInput = z.object({ id: z.string().uuid() });
@@ -114,6 +127,7 @@ function toDto(row: Row): FieldDefinitionDto {
     visibleToRequester: row.visibleToRequester,
     editableByRequester: row.editableByRequester,
     aiFillable: row.aiFillable,
+    sensitive: row.sensitive,
     position: row.position,
     archived: row.archivedAt !== null,
   };
@@ -250,6 +264,7 @@ export async function save(actor: Actor, input: z.input<typeof SaveFieldInput>):
       visibleToRequester: data.visibleToRequester || data.editableByRequester,
       editableByRequester: data.editableByRequester,
       aiFillable: data.aiFillable,
+      sensitive: data.sensitive ?? (before ? before.sensitive : defaultSensitive(data.type)),
     };
 
     if (before) {
@@ -265,6 +280,9 @@ export async function save(actor: Actor, input: z.input<typeof SaveFieldInput>):
         oldValue: toDto(before),
         newValue: toDto(row),
       });
+      // Same columns, different expressions: the value moves between the
+      // default and the personal-data view. A failed build undoes the save.
+      if (row.entity === "ticket" && row.sensitive !== before.sensitive) await rebuildReportingCustomViews(tx);
       return toDto(row);
     }
 
@@ -277,6 +295,8 @@ export async function save(actor: Actor, input: z.input<typeof SaveFieldInput>):
       .values({ ...values, entity: data.entity, key, type: data.type, position, dependsOn })
       .returning();
     await writeAdminEvent(tx, actor, { type: "field_created", entity: "field", entityId: row.id, newValue: toDto(row) });
+    // The new field gets its typed column now, or the field isn't created.
+    if (row.entity === "ticket") await rebuildReportingCustomViews(tx);
     return toDto(row);
   });
 }

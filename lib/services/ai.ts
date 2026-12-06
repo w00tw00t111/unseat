@@ -21,6 +21,7 @@ import { ImproveReplyOutput, SummaryOutput, type AiRunStep } from "@/lib/ai/sche
 import { Conflict, Forbidden } from "@/lib/errors";
 import * as ticketsService from "./tickets";
 import { createProvider, DEFAULT_PRICES, mockRequested, PROVIDER_INFO, SELECTABLE_PROVIDERS } from "@/lib/ai/registry";
+import { syncModelPrices } from "./ai-prices";
 import { parseInput } from "./shared";
 
 // ---------------------------------------------------------------------------
@@ -140,6 +141,8 @@ export async function saveAiSettings(actor: Actor, input: z.input<typeof SaveAiS
       newValue: safe(after),
       meta: { keyChanged: before.apiKey?.ciphertext !== apiKey?.ciphertext },
     });
+    // The price table behind reporting.ai_runs.cost_usd follows the saved prices.
+    await syncModelPrices(tx, after.prices);
   });
   return toView(after as StoredAi);
 }

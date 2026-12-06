@@ -1,0 +1,70 @@
+table teams
+	lineageTag: a2cbbd0c-53fe-41d9-a6e1-711fab23fb56
+
+	column id
+		dataType: string
+		lineageTag: 56acac23-74d8-413a-aeac-4ae8d84e9c8b
+		summarizeBy: none
+		sourceColumn: id
+
+		annotation SummarizationSetBy = Automatic
+
+	column name
+		dataType: string
+		lineageTag: bca03550-3d68-4c93-a7fc-d23fc35e0c5a
+		summarizeBy: none
+		sourceColumn: name
+
+		annotation SummarizationSetBy = Automatic
+
+	column parent_id
+		dataType: string
+		lineageTag: 4c6ca0fb-de2b-4857-a717-4e7cace6371b
+		summarizeBy: none
+		sourceColumn: parent_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column parent_name
+		dataType: string
+		lineageTag: 0c268b24-a0a8-4494-aaa2-555303a59d45
+		summarizeBy: none
+		sourceColumn: parent_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column is_default
+		dataType: boolean
+		lineageTag: ffb133e7-1cb7-4bb5-a8bc-159b7d3e12a0
+		summarizeBy: none
+		sourceColumn: is_default
+
+		annotation SummarizationSetBy = Automatic
+
+	column archived_at
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: 71515a7b-7127-4363-af6a-a770cf8e10bf
+		summarizeBy: none
+		sourceColumn: archived_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column position
+		dataType: int64
+		lineageTag: 53b71ec3-afff-4c5c-a118-97f7ce12ac09
+		summarizeBy: none
+		sourceColumn: position
+
+		annotation SummarizationSetBy = Automatic
+
+	partition teams = m
+		mode: import
+		source =
+				let
+				    Source = PostgreSQL.Database(Server, Database),
+				    reporting_teams = Source{[Schema = "reporting", Item = "teams"]}[Data]
+				in
+				    reporting_teams
+
+	annotation PBI_ResultType = Table

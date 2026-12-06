@@ -1,0 +1,69 @@
+table custom_fields_flat
+	lineageTag: 5526a143-2973-4655-a845-9f06b240aad9
+
+	column ticket_id
+		dataType: string
+		lineageTag: d6812c78-67f0-42a8-a424-21708b8f9bf7
+		summarizeBy: none
+		sourceColumn: ticket_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column ticket_number
+		dataType: int64
+		lineageTag: a7ede196-142c-4eb1-a64f-661bcb4cf82a
+		summarizeBy: none
+		sourceColumn: ticket_number
+
+		annotation SummarizationSetBy = Automatic
+
+	column field_key
+		dataType: string
+		lineageTag: 5d87ccb1-7ff0-4736-a28f-3a19affbcdf0
+		summarizeBy: none
+		sourceColumn: field_key
+
+		annotation SummarizationSetBy = Automatic
+
+	column field_label
+		dataType: string
+		lineageTag: db130f2b-49f8-41a9-a4b3-905648d4fb57
+		summarizeBy: none
+		sourceColumn: field_label
+
+		annotation SummarizationSetBy = Automatic
+
+	column field_type
+		dataType: string
+		lineageTag: c3467810-7e34-4103-a1d7-7ab1a978e6b8
+		summarizeBy: none
+		sourceColumn: field_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column value_text
+		dataType: string
+		lineageTag: 540cae03-951e-4fda-a8cc-e790c93454df
+		summarizeBy: none
+		sourceColumn: value_text
+
+		annotation SummarizationSetBy = Automatic
+
+	column value_label
+		dataType: string
+		lineageTag: 30291cc5-e709-4775-a3ec-874482e35f3c
+		summarizeBy: none
+		sourceColumn: value_label
+
+		annotation SummarizationSetBy = Automatic
+
+	partition custom_fields_flat = m
+		mode: import
+		source =
+				let
+				    Source = PostgreSQL.Database(Server, Database),
+				    reporting_custom_fields_flat = Source{[Schema = "reporting", Item = "custom_fields_flat"]}[Data]
+				in
+				    reporting_custom_fields_flat
+
+	annotation PBI_ResultType = Table

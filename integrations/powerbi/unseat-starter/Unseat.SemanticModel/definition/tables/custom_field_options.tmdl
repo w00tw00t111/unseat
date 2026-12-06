@@ -1,0 +1,53 @@
+table custom_field_options
+	lineageTag: 2cf2aaf1-2c6f-46d6-a2c0-a1cd71ad3a0f
+
+	column field_key
+		dataType: string
+		lineageTag: 541c0871-fd72-410a-ae8c-0daab0159d99
+		summarizeBy: none
+		sourceColumn: field_key
+
+		annotation SummarizationSetBy = Automatic
+
+	column value
+		dataType: string
+		lineageTag: 08cbd956-8116-4b74-a08d-0f8c7a41814b
+		summarizeBy: none
+		sourceColumn: value
+
+		annotation SummarizationSetBy = Automatic
+
+	column label
+		dataType: string
+		lineageTag: defbce4a-d5d4-4963-a612-2a4dc33619b1
+		summarizeBy: none
+		sourceColumn: label
+
+		annotation SummarizationSetBy = Automatic
+
+	column parent
+		dataType: string
+		lineageTag: e68fc02c-d44f-444c-a6f6-10464f77e079
+		summarizeBy: none
+		sourceColumn: parent
+
+		annotation SummarizationSetBy = Automatic
+
+	column sort
+		dataType: int64
+		lineageTag: 0e45f2ee-794c-4793-a248-6c1befb23950
+		summarizeBy: none
+		sourceColumn: sort
+
+		annotation SummarizationSetBy = Automatic
+
+	partition custom_field_options = m
+		mode: import
+		source =
+				let
+				    Source = PostgreSQL.Database(Server, Database),
+				    reporting_custom_field_options = Source{[Schema = "reporting", Item = "custom_field_options"]}[Data]
+				in
+				    reporting_custom_field_options
+
+	annotation PBI_ResultType = Table

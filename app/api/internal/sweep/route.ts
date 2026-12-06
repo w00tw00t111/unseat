@@ -1,12 +1,14 @@
 // POST /api/internal/sweep: scheduled background work (Rule 5).
 //
 // Retries pending jobs, writes SLA warnings and breaches, sends
-// escalations, runs the runbook checks, and removes uploads never sent. It must be idempotent: calling it twice in a row is safe.
+// escalations, runs the runbook checks, removes uploads never sent, and repairs
+// the generated reporting views if they drifted from the custom fields. It must be idempotent: calling it twice in a row is safe.
 
 import { systemActor } from "@/lib/auth/actor";
 import { checkCronAuth } from "@/lib/internal/cron-auth";
 import { cleanupUnsentUploads } from "@/lib/services/attachments";
 import { runDueJobs } from "@/lib/services/jobs";
+import { ensureReportingViews } from "@/lib/services/reporting-views";
 import { sweepRunbooks } from "@/lib/services/runbook-sweep";
 import { sweepSla } from "@/lib/services/sla";
 
@@ -41,9 +43,12 @@ async function handle(request: Request) {
   const jobs = await attempt("jobs", () => runDueJobs());
   // Files uploaded for a reply that was never sent, after a day.
   const attachments = await attempt("attachments", () => cleanupUnsentUploads(systemActor()));
-  const ok = !("error" in sla) && !("error" in runbooks) && !("error" in jobs) && !("error" in attachments);
+  // Reporting views: rebuilt only when missing or out of date (a restore, a
+  // manual edit), plus the app version and AI prices that reports read.
+  const reporting = await attempt("reporting", () => ensureReportingViews());
+  const ok = !("error" in sla) && !("error" in runbooks) && !("error" in jobs) && !("error" in attachments) && !("error" in reporting);
   return Response.json(
-    { ok, ran: ["sla", "runbooks", "jobs", "attachments"], sla, runbooks, jobs, attachments },
+    { ok, ran: ["sla", "runbooks", "jobs", "attachments", "reporting"], sla, runbooks, jobs, attachments, reporting },
     { status: ok ? 200 : 500, headers: { "Cache-Control": "no-store" } },
   );
 }

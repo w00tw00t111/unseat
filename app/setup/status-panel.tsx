@@ -49,6 +49,15 @@ export function StatusPanel({ status, className }: { status: SystemStatus; class
                   <CopyButton value={suggestedCronSecret} label="Copy value" />
                 </div>
               )}
+
+              {check.code && (
+                <div className="mt-2.5 flex flex-wrap items-start gap-2">
+                  <pre className="min-w-0 max-w-full overflow-x-auto rounded-md border bg-background px-2 py-1.5 font-mono text-[0.72rem] leading-relaxed">
+                    {check.code}
+                  </pre>
+                  <CopyButton value={check.code} label="Copy SQL" />
+                </div>
+              )}
             </div>
             <StateLabel state={check.state} />
           </li>
