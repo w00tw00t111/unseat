@@ -8,6 +8,7 @@ import { WRAP } from "./section-head";
 const SECTIONS = [
   { href: "#how", label: "How it works" },
   { href: "#features", label: "Features" },
+  { href: "#runbooks", label: "Runbooks" },
   { href: "#deploy", label: "Deploy" },
 ];
 

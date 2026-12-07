@@ -13,7 +13,7 @@ export function MetricHelp({ label, help }: { label: string; help: string }) {
       <Popover.Trigger
         aria-label={`What "${label}" means`}
         // A small icon, with a 44px tap area around it on phones.
-        className="relative -m-1 inline-grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors after:absolute after:-inset-2.5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:text-foreground sm:after:inset-0"
+        className="relative -m-1 inline-grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors after:absolute after:-inset-2.5 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring data-popup-open:text-foreground sm:after:inset-0"
       >
         <Info aria-hidden className="size-3.5" />
       </Popover.Trigger>

@@ -10,7 +10,7 @@ import { Shot } from "./shot";
 const QUESTIONS = [
   {
     q: "Does it work without an AI key?",
-    a: "Yes. Without a key Unseat is a plain helpdesk: email in, the inbox, fields, workflows, SLAs and reports all work.",
+    a: "Yes. Without a key Unseat is a plain helpdesk: email in, the inbox, fields, workflows, SLAs, runbooks and reports all work.",
   },
   {
     open: true,

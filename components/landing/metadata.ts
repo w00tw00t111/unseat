@@ -7,7 +7,7 @@
 import type { Metadata } from "next";
 
 const description =
-  "Open-source helpdesk for IT teams. Email in, AI triage and answers from your knowledge base, a hand-off to your team for the rest. Bring your own OpenAI or Anthropic key. $0 per seat, MIT licence.";
+  "Open-source helpdesk for IT teams. Email in, AI triage and answers from your knowledge base, a hand-off to your team for the rest. Onboarding and offboarding runbooks, and a Power BI connection. Bring your own OpenAI or Anthropic key. $0 per seat, MIT licence.";
 
 export const landingMetadata: Metadata = {
   title: { absolute: "Unseat · Open-source helpdesk for IT teams, $0 per seat" },

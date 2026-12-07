@@ -1,5 +1,5 @@
 // The public page at / for signed-out visitors: what Unseat is, the product
-// in real screenshots, how to install it, and the questions people ask.
+// in real screenshots (inbox, workflows, HR runbooks, reports and Power BI), how to install it, and the questions people ask.
 //
 // It reads nothing from the database, so it renders once at build time and
 // is served as a static file: fast, and it can't fail when the database is
@@ -17,6 +17,7 @@ import { Hero } from "./hero";
 import { HowItWorks } from "./how-it-works";
 import { LandingNav } from "./nav";
 import { Questions } from "./questions";
+import { RunbooksSection } from "./runbooks-section";
 
 export function LandingPage() {
   return (
@@ -27,6 +28,7 @@ export function LandingPage() {
         <HowItWorks />
         <InboxSection />
         <RulesSection />
+        <RunbooksSection />
         <ReportsSection />
         <DeploySection />
         <Questions />

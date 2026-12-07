@@ -50,6 +50,14 @@ test("the page says what Unseat is and its links work", async ({ browser }) => {
 
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(/Open-source helpdesk for IT teams, \$0\s*per\s*seat/);
   await expect(page.getByRole("heading", { name: "How a ticket moves through Unseat" })).toBeVisible();
+  // HR Runbooks and Power BI each have their place: a section with the real
+  // Runbook panel, and the reporting views beside the reports.
+  await expect(page.getByRole("heading", { name: "Onboarding and offboarding runbooks for HR and IT" })).toBeVisible();
+  // One of its four pictures shows (light or dark, phone crop or full panel).
+  const runbook = page.getByRole("img", { name: /An onboarding runbook for Morgan Diaz/ }).locator("visible=true");
+  await expect(runbook).toHaveCount(1);
+  expect(await runbook.getAttribute("src")).toContain("/landing/runbook-light-");
+  await expect(page.getByRole("list", { name: "Reporting views Power BI reads" })).toContainText("reporting.tickets");
 
   // Every "Deploy to Vercel" button (bar, hero, close) opens the same clone URL.
   const deployLinks = page.getByRole("link", { name: "Deploy to Vercel" });
@@ -83,5 +91,20 @@ test("dark mode swaps in the dark screenshots", async ({ browser }) => {
   const visible = page.getByRole("img", { name: /A ticket in Unseat/ }).locator("visible=true");
   await expect(visible).toHaveCount(1);
   expect(await visible.getAttribute("src")).toContain("-dark-");
+  await context.close();
+});
+
+test("phones get the closer crops of the inbox and the runbook", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  await page.goto("/");
+  for (const [name, file] of [
+    [/The Unseat inbox/, "/landing/inbox-phone-light-"],
+    [/An onboarding runbook for Morgan Diaz/, "/landing/runbook-phone-light-"],
+  ] as const) {
+    const visible = page.getByRole("img", { name }).locator("visible=true");
+    await expect(visible).toHaveCount(1);
+    expect(await visible.getAttribute("src")).toContain(file);
+  }
   await context.close();
 });
