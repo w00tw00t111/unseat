@@ -6,7 +6,7 @@
 // UPDATE, so a job is never run twice at once even if two sweeps overlap.
 
 import "server-only";
-import { and, asc, eq, inArray, lt, lte, or } from "drizzle-orm";
+import { and, asc, eq, inArray, lt, lte, or, sql } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import { jobs } from "@/lib/db/schema";
 import { INBOX_JOB_TYPES, runInboxJob } from "@/lib/services/intake";
@@ -34,7 +34,7 @@ export async function runDueJobs(): Promise<SweepJobsResult> {
       and(
         inArray(jobs.type, [...INBOX_JOB_TYPES]),
         or(
-          and(eq(jobs.status, "pending"), lte(jobs.runAfter, now)),
+          and(eq(jobs.status, "pending"), lte(jobs.runAfter, sql`now()`)),
           and(eq(jobs.status, "running"), lt(jobs.updatedAt, new Date(now.getTime() - STALE_RUNNING_MS))),
         ),
       ),

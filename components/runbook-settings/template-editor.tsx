@@ -155,6 +155,21 @@ export function TemplateEditor({
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [saving, start] = useTransition();
 
+  // A save that makes a new version refreshes the page with it. Load its
+  // steps into the form here rather than remounting the editor, so the
+  // "Saved as version N" message stays on screen.
+  const [shownVersion, setShownVersion] = useState(template?.version);
+  if (template && template.version !== shownVersion) {
+    const fresh = template.tasks.map(toStep);
+    setShownVersion(template.version);
+    setName(template.name);
+    setDescription(template.description ?? "");
+    setConfidential(template.confidentialDefault);
+    setSteps(fresh);
+    setOpen(new Set(template.archived || viewingVersion !== null ? fresh.map((s) => s.uid) : []));
+    setIssues({});
+  }
+
   const archived = template?.archived ?? false;
   const readOnly = archived || viewingVersion !== null;
   const people = new Map(options.people.map((p) => [p.id, p.name]));

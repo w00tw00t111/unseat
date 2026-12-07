@@ -31,6 +31,8 @@ export default async function EditRunbookTemplatePage({ params, searchParams }: 
   ]);
   if (!template) notFound();
   const viewingVersion = asked && asked !== template.version ? asked : null;
-  // key: a fresh editor when moving between templates or versions.
-  return <TemplateEditor key={`${template.id}:${viewingVersion ?? "current"}:${template.version}`} template={template} kind={template.kind} options={options} viewingVersion={viewingVersion} />;
+  // key: a fresh editor when moving to another template or to an older
+  // version. Not on a save that makes a new version: the editor loads that
+  // itself, so its "Saved as version N" message survives.
+  return <TemplateEditor key={`${template.id}:${viewingVersion ?? "current"}`} template={template} kind={template.kind} options={options} viewingVersion={viewingVersion} />;
 }

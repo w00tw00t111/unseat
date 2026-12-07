@@ -836,6 +836,12 @@ async function runHandler(type: string, payload: unknown): Promise<JobOutcome> {
  * once (after() and the sweep): claiming flips the row to "running" in one
  * UPDATE, so only one caller wins.
  */
+// "Due" is judged by the database's clock, the same clock that set run_after
+// (default now()). A JS Date would be off by the app server's clock skew, and
+// is cut to milliseconds: a job queued and claimed within the same
+// millisecond would look not yet due and wait for the next sweep.
+const dbNow = sql`now()`;
+
 export async function runInboxJob(jobId: string): Promise<"done" | "busy" | "failed" | "retry" | "skipped"> {
   const db = getDb();
   const [job] = await db
@@ -846,7 +852,7 @@ export async function runInboxJob(jobId: string): Promise<"done" | "busy" | "fai
         eq(jobs.id, jobId),
         inArray(jobs.type, [...INBOX_JOB_TYPES]),
         or(
-          and(eq(jobs.status, "pending"), lte(jobs.runAfter, new Date())),
+          and(eq(jobs.status, "pending"), lte(jobs.runAfter, dbNow)),
           and(eq(jobs.status, "running"), lt(jobs.updatedAt, new Date(Date.now() - STALE_RUNNING_MS))),
         ),
       ),
@@ -907,7 +913,7 @@ export async function runTicketJobs(ticketId: string): Promise<void> {
       .where(
         and(
           eq(jobs.status, "pending"),
-          lte(jobs.runAfter, new Date()),
+          lte(jobs.runAfter, dbNow),
           inArray(jobs.type, [...INBOX_JOB_TYPES]),
           sql`${jobs.payload}->>'ticketId' = ${ticketId}`,
         ),
