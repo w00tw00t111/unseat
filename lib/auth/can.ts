@@ -48,6 +48,13 @@ export const ACTIONS = [
   // Say you have a ticket open or are writing on it, and see who else is
   // (presence). Only people: an API key or the AI never "has a ticket open".
   "ticket.presence",
+  // Canned responses: see and insert the ones meant for you, and keep your
+  // own personal ones (people only, like presence).
+  "canned.use",
+  // Your own personal canned responses (owner only, admins included).
+  "canned.personal.manage",
+  // Canned responses for everyone or a department (admins).
+  "canned.shared.manage",
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -87,6 +94,7 @@ const AGENT_ACTIONS: ReadonlySet<Action> = new Set<Action>([
   "ticket.link",
   "ticket.recipients",
   "ticket.presence",
+  "canned.use",
 ]);
 
 // Rule 8: AI never runs privileged actions. It may set ticket fields, write
@@ -134,7 +142,7 @@ function managesOwnPrivateItem(actor: Actor, resource: Resource): boolean {
 export function can(actor: Actor, action: Action, resource: Resource = {}): boolean {
   // Ownership rules come before the role shortcuts below ("admins do
   // everything" doesn't extend to someone else's private report).
-  if ((action === "reports.private.manage" || action === "views.private.manage") && actor.type !== "system") {
+  if ((action === "reports.private.manage" || action === "views.private.manage" || action === "canned.personal.manage") && actor.type !== "system") {
     return managesOwnPrivateItem(actor, resource);
   }
 

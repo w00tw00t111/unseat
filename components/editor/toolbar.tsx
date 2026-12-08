@@ -8,7 +8,7 @@
 // the tooltip shows its shortcut.
 
 import { useEditorState, type Editor } from "@tiptap/react";
-import { Bold, Code, ImagePlus, Italic, Link2, List, ListOrdered, Paperclip, Quote, SquareCode, Underline } from "lucide-react";
+import { BookmarkPlus, Bold, Code, ImagePlus, Italic, Link2, List, ListOrdered, MessageSquareText, Paperclip, Quote, SquareCode, Underline } from "lucide-react";
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
@@ -21,6 +21,7 @@ type Button = {
   icon: ReactNode;
   active?: boolean;
   run: () => void;
+  disabled?: boolean;
 };
 
 export function EditorToolbar({
@@ -31,6 +32,8 @@ export function EditorToolbar({
   onPickFiles,
   linkOpen,
   onLinkOpenChange,
+  onCanned,
+  onSaveCanned,
 }: {
   editor: Editor;
   disabled?: boolean;
@@ -41,6 +44,10 @@ export function EditorToolbar({
   /** The link form's open state lives in the editor, so Ctrl/Cmd+K in the text can open it too. */
   linkOpen: boolean;
   onLinkOpenChange: (open: boolean) => void;
+  /** Opens the canned responses picker; left out, there's no button. */
+  onCanned?: () => void;
+  /** Saves the text as a canned response; null shows the button disabled (nothing written yet). */
+  onSaveCanned?: (() => void) | null;
 }) {
   const state = useEditorState({
     editor,
@@ -77,6 +84,10 @@ export function EditorToolbar({
           { key: "image", label: "Insert an image", icon: <ImagePlus />, run: onPickImage },
           { key: "attach", label: "Attach a file", icon: <Paperclip />, run: onPickFiles },
         ]
+      : []),
+    ...(onCanned ? ["divider" as const, { key: "canned", label: "Insert a canned response", shortcut: `${MOD}/`, icon: <MessageSquareText />, run: onCanned }] : []),
+    ...(onSaveCanned !== undefined
+      ? [{ key: "save-canned", label: "Save as canned response", icon: <BookmarkPlus />, run: () => onSaveCanned?.(), disabled: onSaveCanned === null }]
       : []),
   ];
   const real = buttons.filter((b): b is Button => b !== "divider");
@@ -116,7 +127,7 @@ export function EditorToolbar({
               aria-pressed={b.active === undefined ? undefined : b.active}
               aria-keyshortcuts={b.shortcut?.replace("⌘", "Meta+").replace("Ctrl+", "Control+")}
               title={b.shortcut ? `${b.label} (${b.shortcut})` : b.label}
-              disabled={disabled}
+              disabled={disabled || b.disabled}
               onFocus={() => setFocusIndex(mine)}
               // Keep the text selection in the editor when a button is clicked.
               onMouseDown={(e) => e.preventDefault()}

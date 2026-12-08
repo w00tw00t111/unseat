@@ -279,6 +279,23 @@ describe("can(): merge, split, clone and links", () => {
     expect(can(workflowActor("wf-1"), "ticket.presence")).toBe(false);
   });
 
+  it("lets people use canned responses; only owners keep personal ones and only admins shared ones", () => {
+    expect(can(agent, "canned.use")).toBe(true);
+    expect(can(admin, "canned.use")).toBe(true);
+    expect(can(aiActor(), "canned.use")).toBe(false);
+    expect(can(key(["tickets:read", "tickets:write"]), "canned.use")).toBe(false);
+    // Personal: the owner, or anyone making a new one of their own.
+    expect(can(agent, "canned.personal.manage")).toBe(true);
+    expect(can(agent, "canned.personal.manage", { createdBy: "u-agent" })).toBe(true);
+    expect(can(agent, "canned.personal.manage", { createdBy: "u-other" })).toBe(false);
+    // Admins don't get someone else's personal responses either.
+    expect(can(admin, "canned.personal.manage", { createdBy: "u-agent" })).toBe(false);
+    expect(can(workflowActor("wf-1"), "canned.personal.manage")).toBe(false);
+    // Shared: admins only.
+    expect(can(admin, "canned.shared.manage")).toBe(true);
+    expect(can(agent, "canned.shared.manage")).toBe(false);
+  });
+
   it("assertCan throws Forbidden for a denied merge", () => {
     expect(() => assertCan(aiActor(), "ticket.merge")).toThrow(Forbidden);
     expect(() => assertCan(key(["tickets:write"]), "ticket.merge")).toThrow(Forbidden);

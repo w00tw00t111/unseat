@@ -329,6 +329,10 @@ export default async function TicketPage({
                       aiConnected={aiStatus.connected}
                       uploadMode={attachments.uploadMode()}
                       notesOnly={Boolean(task)}
+                      canned={{
+                        isAdmin: user.role === "admin",
+                        departments: departments.map((d) => ({ id: d.id, label: d.label })),
+                      }}
                     />
                   </div>
                   <div className="mt-3 hidden sm:block">

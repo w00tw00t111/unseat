@@ -16,12 +16,22 @@
 // Presence (presence.tsx): while the agent types, the box tells teammates
 // they are writing. If someone else wrote on the ticket after this page
 // loaded, a bar says so and Send asks before emailing the requester.
+//
+// Canned responses (components/canned): the toolbar button, Ctrl/Cmd+/ or
+// c open the picker; typing "/" shows a quick list under the cursor; the
+// toolbar's "Save as canned response" turns the draft into one. All of it in modals, so the
+// agent never leaves the ticket.
 
 import { Lock, PenLine, RefreshCw, Send, Sparkles, Undo2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { improveReplyAction, sendAction, type SendInput } from "@/app/(app)/tickets/[number]/actions";
-import { RichReply, type RichReplyHandle, type RichReplyValue } from "@/components/editor/rich-reply";
+import { CannedEditorDialog, type CannedEditorTarget } from "@/components/canned/editor-dialog";
+import { CannedPickerDialog } from "@/components/canned/picker-dialog";
+import { SlashMenu, slashMatches } from "@/components/canned/slash-menu";
+import { useCanned } from "@/components/canned/use-canned";
+import { RichReply, type RichReplyHandle, type RichReplyValue, type SlashKey, type SlashState } from "@/components/editor/rich-reply";
+import { categoriesInList, fitsMode, markCursor, placeholderLabel, type CannedResponseDto } from "@/lib/canned/view";
 import { Select } from "@/components/shell/form-controls";
 import { formatBytes, MAX_MESSAGE_BYTES } from "@/lib/attachments/rules";
 import type { UploadMode } from "@/lib/services/attachments";
@@ -37,6 +47,8 @@ const GHOST =
 
 /** Other components ask the reply box to open in a mode with this event. */
 export const COMPOSE_EVENT = "ticket:compose";
+/** The c shortcut opens the canned responses picker with this event. */
+export const CANNED_EVENT = "ticket:canned";
 
 const EMPTY: RichReplyValue = { bodyHtml: "", bodyText: "", attachmentIds: [], uploading: false, totalBytes: 0 };
 
@@ -47,6 +59,7 @@ export function ReplyBox({
   aiConnected,
   uploadMode,
   notesOnly = false,
+  canned: cannedContext,
 }: {
   number: number;
   requesterName: string;
@@ -56,6 +69,8 @@ export function ReplyBox({
   uploadMode: UploadMode;
   /** Runbook task tickets: internal notes only, never an email to anyone. */
   notesOnly?: boolean;
+  /** For saving canned responses: admins pick a scope from these departments. */
+  canned: { isAdmin: boolean; departments: { id: string; label: string }[] };
 }) {
   const [mode, setMode] = useState<ComposeMode>(notesOnly ? "note" : "reply");
   const [value, setValue] = useState<RichReplyValue>(EMPTY);
@@ -78,6 +93,15 @@ export function ReplyBox({
   const [checking, setChecking] = useState(false);
   /** Re-reads "still writing?" once the last keystroke is a minute old. */
   const [idleTick, setIdleTick] = useState(0);
+  const canned = useCanned(number);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [editorTarget, setEditorTarget] = useState<CannedEditorTarget | null>(null);
+  /** The editor was opened from the picker: go back to it afterwards. */
+  const backToPicker = useRef(false);
+  const [slash, setSlash] = useState<SlashState | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
+  /** Esc closed the "/" list for the slash at this position. */
+  const [slashDismissed, setSlashDismissed] = useState<number | null>(null);
 
   useEffect(() => {
     const onCompose = (event: Event) => {
@@ -88,6 +112,12 @@ export function ReplyBox({
     window.addEventListener(COMPOSE_EVENT, onCompose);
     return () => window.removeEventListener(COMPOSE_EVENT, onCompose);
   }, [notesOnly]);
+
+  useEffect(() => {
+    const onCanned = () => setPickerOpen(true);
+    window.addEventListener(CANNED_EVENT, onCanned);
+    return () => window.removeEventListener(CANNED_EVENT, onCanned);
+  }, []);
 
   const hasContent = Boolean(value.bodyText.trim() || value.attachmentIds.length || /<img\s/i.test(value.bodyHtml));
   const tooBig = value.totalBytes > MAX_MESSAGE_BYTES;
@@ -177,6 +207,65 @@ export function ReplyBox({
     setResult({ ok: true, text: "Your original text is back." });
   };
 
+  // ----- Canned responses -----
+
+  const forMode = (canned.list ?? []).filter((r) => fitsMode(r, mode));
+  const slashOpen = slash !== null && slash.from !== slashDismissed;
+  const matches = slashOpen ? slashMatches(forMode, slash.query) : [];
+
+  /** Fills the response in from this ticket and puts it in at the cursor (or over the typed "/shortcut"). */
+  const insertCanned = (response: CannedResponseDto, range?: { from: number; to: number }) => {
+    setPickerOpen(false);
+    setSlash(null);
+    canned
+      .rendered(response.id)
+      .then(({ html, missing }) => {
+        editor.current?.insertHtml(markCursor(html), range);
+        canned.recordUse(response.id);
+        setLastTyped(Date.now());
+        setResult(
+          missing.length
+            ? { ok: false, text: `Inserted "${response.title}". This ticket has no value for ${missing.map(placeholderLabel).join(", ")}: check the text.` }
+            : { ok: true, text: `Inserted "${response.title}".` },
+        );
+      })
+      .catch((err: unknown) => setResult({ ok: false, text: err instanceof Error ? err.message : "Couldn't insert that response." }));
+  };
+
+  const onSlash = (next: SlashState | null) => {
+    setSlash(next);
+    if (!next) return;
+    canned.load();
+    if (next.query !== slash?.query) setSlashIndex(0);
+  };
+
+  /** Keys the editor hands over while the "/" list is open. */
+  const onSlashKey = (key: SlashKey): boolean => {
+    if (!slashOpen || !slash) return false;
+    if (key === "Escape") {
+      setSlashDismissed(slash.from);
+      return true;
+    }
+    if (matches.length === 0) return false;
+    if (key === "ArrowDown" || key === "ArrowUp") {
+      setSlashIndex((i) => (i + (key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length);
+      return true;
+    }
+    insertCanned(matches[Math.min(slashIndex, matches.length - 1)], { from: slash.from, to: slash.to });
+    return true;
+  };
+
+  const openEditor = (target: CannedEditorTarget, fromPicker: boolean) => {
+    backToPicker.current = fromPicker;
+    if (fromPicker) setPickerOpen(false);
+    setEditorTarget(target);
+  };
+  const closeEditor = () => {
+    setEditorTarget(null);
+    if (backToPicker.current) setPickerOpen(true);
+    backToPicker.current = false;
+  };
+
   const note = mode === "note";
   const segment = (active: boolean) =>
     cn(
@@ -259,8 +348,22 @@ export function ReplyBox({
           readOnly={improving}
           onChange={onChange}
           onSubmit={() => send()}
+          onCannedRequest={() => setPickerOpen(true)}
+          onSaveCanned={value.bodyText.trim() ? () => openEditor({ kind: "new", bodyHtml: value.bodyHtml, useFor: note ? "note" : "both" }, false) : null}
+          onSlash={onSlash}
+          onSlashKey={onSlashKey}
           className="mt-3"
         />
+        {slashOpen && slash && (
+          <SlashMenu
+            slash={slash}
+            matches={matches}
+            loading={canned.list === null}
+            activeIndex={Math.min(slashIndex, Math.max(0, matches.length - 1))}
+            onHover={setSlashIndex}
+            onPick={(r) => insertCanned(r, { from: slash.from, to: slash.to })}
+          />
+        )}
 
         {alongside && (
           <p className="mt-2 flex items-center gap-1.5 text-[0.78rem] font-medium text-warning">
@@ -329,6 +432,25 @@ export function ReplyBox({
           </div>
         </div>
       </form>
+
+      <CannedPickerDialog
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        mode={mode}
+        canned={canned}
+        onInsert={(r) => insertCanned(r)}
+        onNew={() => openEditor({ kind: "new", useFor: note ? "note" : "both" }, true)}
+        onEdit={(response) => openEditor({ kind: "edit", response }, true)}
+      />
+      <CannedEditorDialog
+        target={editorTarget}
+        onClose={closeEditor}
+        context={{ ...cannedContext, categories: categoriesInList(canned.list ?? []) }}
+        onSaved={(response, message) => {
+          canned.upsert(response);
+          setResult({ ok: true, text: message });
+        }}
+      />
     </section>
   );
 }

@@ -10,6 +10,10 @@
 // - Images (pasted, dropped or picked) upload at once and sit in the text as
 //   <img src="/api/attachments/<id>">. Other files become chips under the box.
 // - The AI's draft arrives as Markdown and is loaded as formatted text.
+// - Canned responses: the toolbar button and Ctrl/Cmd+/ ask the parent to
+//   open its picker; typing "/" at the start of a word reports what follows
+//   it, so the parent can show a quick list under the cursor. The chosen
+//   response goes in at the cursor through insertHtml().
 //
 // It's "uncontrolled": the parent reads the content through onChange and
 // changes it through the ref (focus, clear, setHtml, setMarkdown). Pushing
@@ -26,6 +30,7 @@ import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore } from "react";
 import { renderMarkdown } from "@/components/kb/render-markdown";
+import { CURSOR_MARK } from "@/lib/canned/view";
 import { cn } from "@/lib/utils";
 import { AttachmentChip, type ChipStatus } from "./attachment-chip";
 import { normalisePastedHtml } from "./paste";
@@ -52,7 +57,17 @@ export type RichReplyHandle = {
   setHtml(html: string): void;
   /** Loads Markdown (an AI draft or an improved reply) as formatted text. */
   setMarkdown(markdown: string): void;
+  /**
+   * Puts HTML in at the cursor (a canned response), replacing `range` (the
+   * typed "/shortcut") if given. A CURSOR_MARK in it is removed and the
+   * cursor left there; otherwise the cursor ends after what was inserted.
+   */
+  insertHtml(html: string, range?: { from: number; to: number }): void;
 };
+
+/** "/vpn" typed at the start of a word: what follows the slash, where it is, and where to draw a list. */
+export type SlashState = { query: string; from: number; to: number; left: number; top: number; bottom: number };
+export type SlashKey = "ArrowUp" | "ArrowDown" | "Enter" | "Tab" | "Escape";
 
 type RichReplyProps = {
   /** id of the editable area, for the parent's aria-describedby or tests. */
@@ -69,12 +84,22 @@ type RichReplyProps = {
   placeholder?: string;
   /** An AI draft to start with, loaded once. */
   initialMarkdown?: string;
+  /** HTML to start with (a canned response being edited), loaded once. */
+  initialHtml?: string;
   readOnly?: boolean;
   onChange?: (value: RichReplyValue) => void;
   /** Ctrl/Cmd+Enter. */
   onSubmit?: () => void;
   /** Swappable for tests and previews; defaults to the app's upload client for uploadMode. */
   upload?: UploadFn;
+  /** The canned responses button and Ctrl/Cmd+/. Left out: no button. */
+  onCannedRequest?: () => void;
+  /** "Save as canned response" in the toolbar; null while there's nothing to save. Left out: no button. */
+  onSaveCanned?: (() => void) | null;
+  /** Called as a "/shortcut" is typed (null once it's gone). */
+  onSlash?: (slash: SlashState | null) => void;
+  /** While a "/" list is open, these keys go to it first; return true when it used the key. */
+  onSlashKey?: (key: SlashKey) => boolean;
   className?: string;
 };
 
@@ -128,7 +153,7 @@ export const RichReply = forwardRef<RichReplyHandle, RichReplyProps>(function Ri
 });
 
 const RichReplyEditor = forwardRef<RichReplyHandle, RichReplyProps>(function RichReplyEditor(
-  { id, ticketNumber, uploadMode = "none", label, placeholder, initialMarkdown, readOnly, onChange, onSubmit, upload: uploadOverride, className },
+  { id, ticketNumber, uploadMode = "none", label, placeholder, initialMarkdown, initialHtml: startingHtml, readOnly, onChange, onSubmit, upload: uploadOverride, onCannedRequest, onSaveCanned, onSlash, onSlashKey, className },
   ref,
 ) {
   const [chips, setChips] = useState<Chip[]>([]);
@@ -151,12 +176,14 @@ const RichReplyEditor = forwardRef<RichReplyHandle, RichReplyProps>(function Ric
 
   const upload = uploadOverride ?? appUpload(uploadMode);
   // The editor's handlers are created once; these refs let them see the latest props.
-  const latest = useRef({ onSubmit, upload, ticketNumber });
-  latest.current = { onSubmit, upload, ticketNumber };
+  const latest = useRef({ onSubmit, upload, ticketNumber, onCannedRequest, onSlash, onSlashKey });
+  latest.current = { onSubmit, upload, ticketNumber, onCannedRequest, onSlash, onSlashKey };
+  /** True while the text before the cursor is a "/shortcut" (the parent's list may be open). */
+  const slashActive = useRef(false);
   const handleFilesRef = useRef<(files: File[], pos?: number) => void>(() => {});
 
   // The draft is read once, when the editor starts.
-  const [initialHtml] = useState(() => (initialMarkdown ? markdownToEditorHtml(initialMarkdown) : ""));
+  const [initialHtml] = useState(() => (initialMarkdown ? markdownToEditorHtml(initialMarkdown) : startingHtml ? normalisePastedHtml(startingHtml) : ""));
 
   const editor = useEditor({
     // Rendered on the client only, so the server's HTML and the client's never disagree.
@@ -201,6 +228,17 @@ const RichReplyEditor = forwardRef<RichReplyHandle, RichReplyProps>(function Ric
       },
       handleKeyDown: (_view, event) => {
         const mod = event.metaKey || event.ctrlKey;
+        if (slashActive.current && !mod && !event.altKey && ["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"].includes(event.key)) {
+          if (latest.current.onSlashKey?.(event.key as SlashKey)) {
+            event.preventDefault();
+            return true;
+          }
+        }
+        if (mod && event.key === "/" && latest.current.onCannedRequest) {
+          event.preventDefault();
+          latest.current.onCannedRequest();
+          return true;
+        }
         if (mod && event.key === "Enter") {
           event.preventDefault();
           latest.current.onSubmit?.();
@@ -215,6 +253,14 @@ const RichReplyEditor = forwardRef<RichReplyHandle, RichReplyProps>(function Ric
       },
     },
     onUpdate: () => setDocVersion((v) => v + 1),
+    onTransaction: ({ editor: e }) => {
+      const report = latest.current.onSlash;
+      if (!report) return;
+      const slash = e.isEditable ? slashAt(e) : null;
+      if (!slash && !slashActive.current) return;
+      slashActive.current = Boolean(slash);
+      report(slash);
+    },
   });
 
   // ----- Images inside the text -----
@@ -434,6 +480,13 @@ const RichReplyEditor = forwardRef<RichReplyHandle, RichReplyProps>(function Ric
       },
       setHtml: (html) => editor?.commands.setContent(normalisePastedHtml(html), { emitUpdate: true }),
       setMarkdown: (markdown) => editor?.commands.setContent(markdownToEditorHtml(markdown), { emitUpdate: true }),
+      insertHtml: (html, range) => {
+        if (!editor) return;
+        const chain = editor.chain().focus();
+        if (range) chain.deleteRange(range);
+        chain.insertContent(normalisePastedHtml(html)).run();
+        placeCursorAtMark(editor);
+      },
     }),
     [editor],
   );
@@ -489,6 +542,8 @@ const RichReplyEditor = forwardRef<RichReplyHandle, RichReplyProps>(function Ric
           onPickFiles={() => pickFiles(fileInput.current)}
           linkOpen={linkOpen}
           onLinkOpenChange={setLinkOpen}
+          onCanned={onCannedRequest}
+          onSaveCanned={onSaveCanned}
         />
       )}
       <div className="relative">
@@ -530,6 +585,38 @@ const RichReplyEditor = forwardRef<RichReplyHandle, RichReplyProps>(function Ric
 /** Markdown (an AI draft) to the HTML the editor reads, through the same clean-up as a paste. */
 export function markdownToEditorHtml(markdown: string): string {
   return normalisePastedHtml(renderMarkdown(markdown));
+}
+
+type EditorInstance = NonNullable<ReturnType<typeof useEditor>>;
+
+/** The "/shortcut" just before the cursor, if there is one: a slash at the start of the line or after a space. */
+function slashAt(editor: EditorInstance): SlashState | null {
+  const { selection } = editor.state;
+  if (!selection.empty) return null;
+  const { $from } = selection;
+  if ($from.parent.type.spec.code) return null;
+  const before = $from.parent.textBetween(0, $from.parentOffset, undefined, "\ufffc");
+  const match = /(?:^|\s)\/([a-z0-9-]{0,40})$/i.exec(before);
+  if (!match) return null;
+  const from = $from.pos - match[1].length - 1;
+  try {
+    const at = editor.view.coordsAtPos(from);
+    return { query: match[1], from, to: $from.pos, left: at.left, top: at.top, bottom: at.bottom };
+  } catch {
+    return null;
+  }
+}
+
+/** After inserting a canned response: drop its cursor mark and put the cursor there. */
+function placeCursorAtMark(editor: EditorInstance) {
+  let found: number | null = null;
+  editor.state.doc.descendants((node, pos) => {
+    if (found !== null) return false;
+    if (node.isText && node.text?.includes(CURSOR_MARK)) found = pos + node.text.indexOf(CURSOR_MARK);
+  });
+  if (found === null) return;
+  const at: number = found;
+  editor.chain().deleteRange({ from: at, to: at + CURSOR_MARK.length }).setTextSelection(at).focus().run();
 }
 
 function errorText(error: unknown, fallback: string): string {

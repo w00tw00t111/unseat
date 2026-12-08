@@ -83,6 +83,7 @@ export const ADMIN_EVENT_ENTITIES = [
   "runbook_template",
   "runbook_intake_link",
   "reporting_access",
+  "canned_response",
 ] as const;
 
 export const TEAM_ROLES = ["member", "lead"] as const;
@@ -160,3 +161,7 @@ export const RUNBOOK_KINDS = ["onboarding", "offboarding"] as const;
 export const RUNBOOK_STATES = ["requested", "active", "complete", "cancelled"] as const;
 export const RUNBOOK_OWNER_KINDS = ["department", "agent", "stakeholder"] as const;
 export const RUNBOOK_STAKEHOLDER_ROLES = ["hr", "manager", "facilities", "finance"] as const;
+
+// Canned responses: who sees one, and where it can be inserted.
+export const CANNED_SCOPES = ["everyone", "team", "personal"] as const;
+export const CANNED_USE_FOR = ["reply", "note", "both"] as const;

@@ -172,3 +172,14 @@
     transform: none;
   }
 }
+
+/* Canned response preview: where the cursor lands after inserting ({{cursor}}). */
+.canned-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1.1em;
+  margin: 0 1px;
+  vertical-align: text-bottom;
+  border-radius: 1px;
+  background: var(--link);
+}

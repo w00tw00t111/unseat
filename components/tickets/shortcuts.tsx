@@ -3,6 +3,7 @@
 // Keyboard shortcuts on the ticket page (prod Section 17):
 //   r  reply        n  internal note
 //   a  assign       e  resolve
+//   c  canned responses (the picker; Ctrl/Cmd+/ does the same in the reply box)
 // They're ignored while typing in a field or with Ctrl/Cmd/Alt held, and
 // nothing animates: shortcuts are used many times a day, and motion would
 // only make them feel slow.
@@ -10,7 +11,7 @@
 import { Keyboard } from "lucide-react";
 import { useEffect, useState, useTransition } from "react";
 import { updateTicketAction } from "@/app/(app)/tickets/[number]/actions";
-import { COMPOSE_EVENT } from "./reply-box";
+import { CANNED_EVENT, COMPOSE_EVENT } from "./reply-box";
 
 function isTyping(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -22,6 +23,7 @@ const KEYS = [
   ["N", "Internal note"],
   ["A", "Assign"],
   ["E", "Resolve"],
+  ["C", "Canned responses"],
 ] as const;
 
 export function TicketShortcuts({
@@ -47,6 +49,9 @@ export function TicketShortcuts({
       if ((key === "r" && !notesOnly) || key === "n") {
         event.preventDefault();
         window.dispatchEvent(new CustomEvent(COMPOSE_EVENT, { detail: { mode: key === "r" ? "reply" : "note" } }));
+      } else if (key === "c") {
+        event.preventDefault();
+        window.dispatchEvent(new CustomEvent(CANNED_EVENT));
       } else if (key === "a") {
         event.preventDefault();
         document.getElementById("ticket-assignee")?.focus();
