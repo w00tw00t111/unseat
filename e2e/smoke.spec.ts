@@ -33,7 +33,7 @@ test("the background sweep runs SLA checks, runbook checks, pending jobs and the
     const response = await request.post("/api/internal/sweep", { headers });
     expect(response.status(), `sweep ${attempt}`).toBe(200);
     const body = await response.json();
-    expect(body).toMatchObject({ ok: true, ran: ["sla", "runbooks", "jobs", "attachments", "reporting"] });
+    expect(body).toMatchObject({ ok: true, ran: ["sla", "runbooks", "jobs", "attachments", "presence", "reporting"] });
     expect(body.sla).toMatchObject({ checked: expect.any(Number), breached: expect.any(Number) });
     expect(body.runbooks).toMatchObject({ overdue: expect.any(Number), linksSent: expect.any(Number) });
     // The reporting views are checked every time; the second run finds nothing to rebuild.

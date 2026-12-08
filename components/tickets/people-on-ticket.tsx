@@ -8,19 +8,12 @@ import { Plus, X } from "lucide-react";
 import { useId, useState } from "react";
 import { Select } from "@/components/shell/form-controls";
 import { cn } from "@/lib/utils";
+import { Initial } from "./initial";
 
 export type TicketPerson = { id: string; name: string };
 
 const QUIET =
   "press inline-flex min-h-11 items-center gap-1 rounded-md px-1.5 text-[0.8rem] outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8";
-
-function Initial({ name }: { name: string }) {
-  return (
-    <span aria-hidden className="grid size-7 shrink-0 place-items-center rounded-full bg-secondary text-[0.72rem] font-medium text-muted-foreground">
-      {name.trim().charAt(0).toUpperCase() || "?"}
-    </span>
-  );
-}
 
 export function PeopleOnTicket({
   assignee,

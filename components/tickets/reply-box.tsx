@@ -12,16 +12,23 @@
 //
 // Keyboard: r and n (see shortcuts.tsx) switch mode and focus the box with no
 // animation; Ctrl/Cmd+Enter sends.
+//
+// Presence (presence.tsx): while the agent types, the box tells teammates
+// they are writing. If someone else wrote on the ticket after this page
+// loaded, a bar says so and Send asks before emailing the requester.
 
-import { Lock, Send, Sparkles, Undo2 } from "lucide-react";
+import { Lock, PenLine, RefreshCw, Send, Sparkles, Undo2 } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { improveReplyAction, sendAction, type SendInput } from "@/app/(app)/tickets/[number]/actions";
 import { RichReply, type RichReplyHandle, type RichReplyValue } from "@/components/editor/rich-reply";
 import { Select } from "@/components/shell/form-controls";
 import { formatBytes, MAX_MESSAGE_BYTES } from "@/lib/attachments/rules";
 import type { UploadMode } from "@/lib/services/attachments";
+import { composerState, newerText, writingAlongside, WRITING_IDLE_MS } from "@/lib/tickets/presence-view";
 import { cn } from "@/lib/utils";
 import { AiBadge } from "./chips";
+import { usePresence } from "./presence";
 
 export type ComposeMode = SendInput["mode"];
 
@@ -62,6 +69,15 @@ export function ReplyBox({
   /** The improved HTML as first loaded; once the agent changes it, Undo would lose their edits. */
   const improvedHtml = useRef<string | null>(null);
   const editor = useRef<RichReplyHandle>(null);
+  const box = useRef<HTMLElement>(null);
+  const router = useRouter();
+  const presence = usePresence();
+  /** When the agent last typed in the box (not the AI draft loading into it). */
+  const [lastTyped, setLastTyped] = useState<number | null>(null);
+  /** Send was pressed after someone else wrote: waiting for "Send anyway". */
+  const [checking, setChecking] = useState(false);
+  /** Re-reads "still writing?" once the last keystroke is a minute old. */
+  const [idleTick, setIdleTick] = useState(0);
 
   useEffect(() => {
     const onCompose = (event: Event) => {
@@ -77,8 +93,33 @@ export function ReplyBox({
   const tooBig = value.totalBytes > MAX_MESSAGE_BYTES;
   const canSend = hasContent && !value.uploading && !tooBig && !pending;
 
+  // Tell teammates whether this agent is writing. setMine only beats when
+  // the state actually changes, so typing doesn't send a request per key.
+  const setMine = presence?.setMine;
+  useEffect(() => {
+    if (!setMine) return;
+    const state = composerState(mode, hasContent, lastTyped, Date.now());
+    setMine(state);
+    if (state === "viewing" || lastTyped === null) return;
+    const idle = setTimeout(() => setIdleTick((n) => n + 1), Math.max(0, lastTyped + WRITING_IDLE_MS - Date.now()) + 50);
+    return () => clearTimeout(idle);
+  }, [setMine, mode, hasContent, lastTyped, idleTick]);
+  // Leaving the ticket page (or a merge hiding the box) stops "writing".
+  useEffect(() => () => setMine?.("viewing"), [setMine]);
+
+  const newer = presence?.newer ?? null;
+  const alongside = presence ? writingAlongside(presence.others, presence.mine) : null;
+  // Only a reply goes to the requester, so only a reply is checked.
+  const mustCheck = Boolean(newer) && mode === "reply";
+  const showNewer = () => {
+    setChecking(false);
+    router.refresh();
+  };
+
   const onChange = (next: RichReplyValue) => {
     setValue(next);
+    // Typing, pasting or attaching counts; the AI draft loading at start doesn't.
+    if (box.current?.contains(document.activeElement)) setLastTyped(Date.now());
     // Once the agent empties the box, what they write next is theirs, not the AI's draft.
     if (usingDraft && !next.bodyText.trim() && !/<img\s/i.test(next.bodyHtml)) setUsingDraft(false);
     if (beforeImprove !== null) {
@@ -87,8 +128,13 @@ export function ReplyBox({
     }
   };
 
-  const send = () => {
+  const send = (confirmed = false) => {
     if (!canSend) return;
+    if (mustCheck && !confirmed) {
+      setChecking(true);
+      return;
+    }
+    setChecking(false);
     const input: SendInput = {
       mode,
       bodyHtml: value.bodyHtml,
@@ -101,6 +147,7 @@ export function ReplyBox({
       // Clear the box once the message itself was saved, even if the status change failed.
       if (outcome.ok || outcome.message.includes("but the status")) {
         editor.current?.clear();
+        setLastTyped(null);
         setUsingDraft(false);
         setNextStatus("");
         setBeforeImprove(null);
@@ -150,7 +197,7 @@ export function ReplyBox({
           : result?.text;
 
   return (
-    <section aria-label="Write a reply" className={cn("rounded-xl border p-3 sm:p-4", note ? "border-warning/30 bg-warning-soft/50" : "bg-card")}>
+    <section ref={box} aria-label="Write a reply" className={cn("rounded-xl border p-3 sm:p-4", note ? "border-warning/30 bg-warning-soft/50" : "bg-card")}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -185,6 +232,21 @@ export function ReplyBox({
           )}
         </div>
 
+        {newer && presence && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg border border-warning/30 bg-warning-soft px-3 py-2 text-[0.8rem]">
+            <p className="flex items-center gap-1.5 text-foreground">
+              <RefreshCw aria-hidden className="size-3.5 shrink-0 text-warning" />
+              <span>
+                {newerText(newer, presence.now)}
+                <span className="text-muted-foreground">, after you opened this ticket.</span>
+              </span>
+            </p>
+            <button type="button" onClick={showNewer} className={GHOST}>
+              Show it
+            </button>
+          </div>
+        )}
+
         <RichReply
           ref={editor}
           id="reply-body"
@@ -196,9 +258,37 @@ export function ReplyBox({
           // Read-only while the AI rewrites it, so typing isn't lost when the new text lands.
           readOnly={improving}
           onChange={onChange}
-          onSubmit={send}
+          onSubmit={() => send()}
           className="mt-3"
         />
+
+        {alongside && (
+          <p className="mt-2 flex items-center gap-1.5 text-[0.78rem] font-medium text-warning">
+            <PenLine aria-hidden className="size-3.5" />
+            {alongside}
+          </p>
+        )}
+
+        {checking && mustCheck && newer && presence && (
+          <div role="alert" className="mt-3 flex flex-col gap-2 rounded-lg border border-warning/30 bg-warning-soft px-3 py-2 text-[0.8rem] sm:flex-row sm:items-center sm:justify-between">
+            <p>
+              {newer.authorName} wrote after you opened this ticket. Send your reply anyway?
+            </p>
+            <div className="flex shrink-0 gap-2 whitespace-nowrap">
+              <button type="button" onClick={showNewer} className={GHOST}>
+                Show it first
+              </button>
+              <button
+                type="button"
+                onClick={() => send(true)}
+                className="press inline-flex h-11 items-center justify-center gap-1.5 rounded-lg border bg-card px-3 text-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:h-9 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-secondary"
+              >
+                <Send aria-hidden className="size-4" />
+                Send anyway
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <p

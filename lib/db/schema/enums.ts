@@ -150,6 +150,9 @@ export const TICKET_ORIGINS = ["email", "agent", "api", "split", "clone", "runbo
 // Why someone is on a ticket's extra reply list (ticket_recipients).
 export const TICKET_RECIPIENT_REASONS = ["merge", "agent"] as const;
 
+// What someone with a ticket open is doing (ticket_presence.state).
+export const PRESENCE_STATES = ["viewing", "replying", "noting"] as const;
+
 export const TICKET_LINK_TYPES = ["parent_of", "merged_into", "split_from", "cloned_from", "duplicate_of", "related"] as const;
 
 // HR Runbooks (v1.2).

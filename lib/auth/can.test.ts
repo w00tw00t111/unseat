@@ -270,6 +270,15 @@ describe("can(): merge, split, clone and links", () => {
     expect(can(requester, "ticket.recipients", { requesterId: "u-req" })).toBe(false);
   });
 
+  it("shows presence to people only, never to keys, the AI or workflows", () => {
+    expect(can(admin, "ticket.presence")).toBe(true);
+    expect(can(agent, "ticket.presence")).toBe(true);
+    expect(can(requester, "ticket.presence", { requesterId: "u-req" })).toBe(false);
+    expect(can(key(["tickets:read", "tickets:write"]), "ticket.presence")).toBe(false);
+    expect(can(aiActor(), "ticket.presence")).toBe(false);
+    expect(can(workflowActor("wf-1"), "ticket.presence")).toBe(false);
+  });
+
   it("assertCan throws Forbidden for a denied merge", () => {
     expect(() => assertCan(aiActor(), "ticket.merge")).toThrow(Forbidden);
     expect(() => assertCan(key(["tickets:write"]), "ticket.merge")).toThrow(Forbidden);

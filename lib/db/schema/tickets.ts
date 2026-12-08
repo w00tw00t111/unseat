@@ -36,6 +36,7 @@ import {
   TICKET_PRIORITIES,
   TICKET_RECIPIENT_REASONS,
   TICKET_STATUSES,
+  PRESENCE_STATES,
 } from "./enums";
 
 type Recipient = { address: string; name?: string };
@@ -288,4 +289,27 @@ export const ticketRecipients = pgTable(
     ...timestamps(),
   },
   (t) => [primaryKey({ columns: [t.ticketId, t.address] })],
+);
+
+// Who has a ticket open right now, and whether they are writing on it, so
+// two agents don't answer the same requester at once. Each open ticket tab
+// refreshes its row every few seconds; a row older than 30 seconds (by the
+// database clock) no longer counts. Not a ticket change, so no ticket_events
+// row (Rule 6) and never in reports: old rows are simply deleted.
+export const ticketPresence = pgTable(
+  "ticket_presence",
+  {
+    ticketId: uuid("ticket_id")
+      .notNull()
+      .references(() => tickets.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    state: text("state", { enum: PRESENCE_STATES }).notNull().default("viewing"),
+    // When they started doing what `state` says (the popover's "for 2 min").
+    stateSince: timestamp("state_since", { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    ...timestamps(),
+  },
+  (t) => [primaryKey({ columns: [t.ticketId, t.userId] }), index("ticket_presence_last_seen_idx").on(t.lastSeenAt)],
 );

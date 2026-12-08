@@ -45,6 +45,9 @@ export const ACTIONS = [
   // it decides who receives every later reply: AI and workflows never get it,
   // so injected text in an email can't add an outside address (Rule 8).
   "ticket.recipients",
+  // Say you have a ticket open or are writing on it, and see who else is
+  // (presence). Only people: an API key or the AI never "has a ticket open".
+  "ticket.presence",
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -83,6 +86,7 @@ const AGENT_ACTIONS: ReadonlySet<Action> = new Set<Action>([
   "ticket.clone",
   "ticket.link",
   "ticket.recipients",
+  "ticket.presence",
 ]);
 
 // Rule 8: AI never runs privileged actions. It may set ticket fields, write

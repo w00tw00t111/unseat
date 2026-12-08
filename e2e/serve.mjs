@@ -55,6 +55,8 @@ const env = {
   BLOB_LOCAL_DIR: path.join(DATA, "blob"),
   ALLOW_DEV_INBOUND: "1",
   CRON_SECRET: "e2e-only-cron-secret",
+  // Open tickets check who else is here every second, so presence tests are quick.
+  PRESENCE_INTERVAL_MS: "1000",
   PORT: port,
   HOSTNAME: "127.0.0.1",
 };

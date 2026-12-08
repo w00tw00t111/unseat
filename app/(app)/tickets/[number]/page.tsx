@@ -16,6 +16,7 @@ import {
   StatusChip,
 } from "@/components/tickets/chips";
 import { fullDate } from "@/components/tickets/format";
+import { PresenceEye, PresenceProvider } from "@/components/tickets/presence";
 import { ReplyBox } from "@/components/tickets/reply-box";
 import { SlaChip } from "@/components/tickets/sla-chip";
 import { ResolveButton } from "@/components/tickets/resolve-button";
@@ -158,6 +159,17 @@ export default async function TicketPage({
     copyable && ticket.status !== "closed" && can(actor, "ticket.split");
   const canClone = copyable && can(actor, "ticket.clone");
   const firstMessageId = items.find((i) => i.kind === "message")?.id ?? null;
+  // The newest message on screen: presence reports anything written after it.
+  const seenMessageId =
+    items.reduce<{ id: string; createdAt: string } | null>(
+      (newest, i) =>
+        i.kind === "message" && (!newest || i.createdAt >= newest.createdAt)
+          ? i
+          : newest,
+      null,
+    )?.id ?? null;
+  // How often an open ticket checks who else is here (shorter in tests).
+  const presenceIntervalMs = Number(process.env.PRESENCE_INTERVAL_MS) || 10_000;
 
   return (
     <SplitProvider
@@ -165,201 +177,218 @@ export default async function TicketPage({
       firstMessageId={firstMessageId}
       enabled={canSplit}
     >
-      <div className="mx-auto w-full max-w-6xl px-4 py-5 sm:px-6 sm:py-6">
-        <Link
-          href="/tickets"
-          className="press -ml-1 inline-flex h-11 items-center gap-1 rounded-md px-1 text-[0.82rem] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-8 [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
-        >
-          <ArrowLeft aria-hidden className="size-4" />
-          Back to inbox
-        </Link>
+      <PresenceProvider
+        number={ticket.number}
+        seenMessageId={seenMessageId}
+        intervalMs={presenceIntervalMs}
+      >
+        <div className="mx-auto w-full max-w-6xl px-4 py-5 sm:px-6 sm:py-6">
+          <Link
+            href="/tickets"
+            className="press -ml-1 inline-flex h-11 items-center gap-1 rounded-md px-1 text-[0.82rem] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-8 [@media(hover:hover)_and_(pointer:fine)]:hover:text-foreground"
+          >
+            <ArrowLeft aria-hidden className="size-4" />
+            Back to inbox
+          </Link>
 
-        <header className="mt-2 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0">
-            {task && (
-              <p className="mb-1 flex items-center gap-1.5 text-[0.82rem] text-muted-foreground">
-                <ListChecks aria-hidden className="size-3.5" />
-                Task of{" "}
-                <Link
-                  href={`/tickets/${task.runbookNumber}`}
-                  className="font-medium text-link underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
-                >
-                  runbook #{task.runbookNumber}
-                </Link>
-                <span aria-hidden>·</span>
-                {task.kind === "onboarding" ? "Onboarding" : "Offboarding"}{" "}
-                {task.personName}
-              </p>
-            )}
-            <p className="font-mono text-[0.78rem] text-muted-foreground">
-              #{ticket.number} · opened {fullDate(ticket.createdAt, timeZone)}
-            </p>
-            <h1 className="mt-1 text-xl break-words sm:text-2xl">
-              {ticket.subject}
-            </h1>
-            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              <StatusChip status={ticket.status} />
-              <PriorityChip priority={ticket.priority} />
-              {task?.blocked && (
-                <Chip className="text-muted-foreground">
-                  <Hourglass aria-hidden className="size-3" />
-                  Waiting on other tasks
-                </Chip>
+          <header className="mt-2 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+            <div className="min-w-0">
+              {task && (
+                <p className="mb-1 flex items-center gap-1.5 text-[0.82rem] text-muted-foreground">
+                  <ListChecks aria-hidden className="size-3.5" />
+                  Task of{" "}
+                  <Link
+                    href={`/tickets/${task.runbookNumber}`}
+                    className="font-medium text-link underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
+                  >
+                    runbook #{task.runbookNumber}
+                  </Link>
+                  <span aria-hidden>·</span>
+                  {task.kind === "onboarding"
+                    ? "Onboarding"
+                    : "Offboarding"}{" "}
+                  {task.personName}
+                </p>
               )}
-              {task?.dueAt && (
-                <Chip
-                  className={
-                    task.overdue
-                      ? "border-destructive/40 text-destructive"
-                      : undefined
-                  }
-                  title={fullDate(task.dueAt, timeZone)}
-                >
-                  {task.overdue ? "Overdue, was due" : "Due"}{" "}
-                  {dueLabel(task.dueAt, timeZone)}
-                </Chip>
-              )}
-              <SlaChip
-                sla={ticket.sla}
-                timeZone={timeZone}
-                policyName={ticket.slaPolicyName}
-              />
-              {ticket.resolvedBy === "ai" && <AiBadge label="AI resolved" />}
-              {ticket.category && <Chip>{ticket.category}</Chip>}
-              {customChips.map(({ field, text }) => (
-                <Chip key={field.key} title={field.label}>
-                  <span className="text-muted-foreground">{field.label}:</span>{" "}
-                  {text}
-                </Chip>
-              ))}
-              {ticket.tags.map((tag) => (
-                <Chip key={tag} className="text-muted-foreground">
-                  #{tag}
-                </Chip>
-              ))}
-            </div>
-          </div>
-          <div className="flex items-start gap-2">
-            {handResolve && !isMerged && (
-              <ResolveButton number={ticket.number} resolved={resolved} />
-            )}
-            <TicketMoreMenu
-              number={ticket.number}
-              canLink={!isMerged}
-              canClone={canClone}
-              canMerge={canMerge}
-            />
-          </div>
-        </header>
-
-        <MergedBanner
-          number={ticket.number}
-          status={mergeState}
-          timeZone={timeZone}
-        />
-
-        <ThreadSummary
-          number={ticket.number}
-          stored={ticket.summary}
-          aiConnected={aiStatus.connected}
-        />
-
-        <SuggestionBanner
-          number={ticket.number}
-          suggestions={openSuggestions}
-          timeZone={timeZone}
-        />
-
-        {task?.isApproval && <ApprovalCard number={ticket.number} />}
-
-        {runbook?.role === "runbook" && (
-          <RunbookPanel
-            runbook={runbook.runbook}
-            timeZone={timeZone}
-            canChange={can(actor, "runbook.update")}
-          />
-        )}
-
-        <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
-          <div className="min-w-0">
-            <Timeline
-              items={items}
-              ctx={{
-                fields,
-                people: names,
-                requesterName: ticket.requester.name,
-                timeZone,
-                isAdmin: user.role === "admin",
-                mergedFrom,
-              }}
-            />
-            {/* A merged ticket takes no replies or notes: they belong on the ticket it was merged into. */}
-            {!isMerged && (
-              <>
-                <div className="mt-3">
-                  <ReplyBox
-                    number={ticket.number}
-                    requesterName={ticket.requester.name}
-                    draft={ticket.draft}
-                    aiConnected={aiStatus.connected}
-                    uploadMode={attachments.uploadMode()}
-                    notesOnly={Boolean(task)}
-                  />
-                </div>
-                <div className="mt-3 hidden sm:block">
-                  <TicketShortcuts
-                    number={ticket.number}
-                    resolved={resolved}
-                    notesOnly={Boolean(task)}
-                    canResolve={handResolve}
-                  />
-                </div>
-              </>
-            )}
-          </div>
-          <div className="min-w-0 lg:sticky lg:top-6 lg:self-start">
-            {/* Fields are read-only on a merged ticket: a disabled fieldset locks every control in it. */}
-            <fieldset
-              disabled={isMerged}
-              className="contents [&_:disabled]:cursor-not-allowed [&_button:disabled]:opacity-50 [&_input:is([type=checkbox],[type=radio]):disabled]:opacity-50"
-            >
-              <TicketSidebar
-                ticket={ticket}
-                fields={fields}
-                assignees={assignees}
-                currentUserId={user.id}
-                departments={departments.map((d) => ({
-                  id: d.id,
-                  name: d.name,
-                  label: d.label,
-                  depth: d.depth,
-                }))}
-                keepsAccess={keepsAccess}
-                collaborators={people.map((p) => ({ id: p.id, name: p.name }))}
-              />
-            </fieldset>
-            <div className="mt-3 grid min-w-0 grid-cols-1 gap-3">
-              {/* A runbook task never emails anyone, so it has no reply recipients. */}
-              {!task && (
-                <RecipientsPanel
-                  number={ticket.number}
-                  requester={{
-                    name: ticket.requester.name,
-                    email: ticket.requester.email,
-                  }}
-                  recipients={extraRecipients}
-                  canChange={!isMerged}
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <p className="font-mono text-[0.78rem] text-muted-foreground">
+                  #{ticket.number} · opened{" "}
+                  {fullDate(ticket.createdAt, timeZone)}
+                </p>
+                <PresenceEye />
+              </div>
+              <h1 className="mt-1 text-xl break-words sm:text-2xl">
+                {ticket.subject}
+              </h1>
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                <StatusChip status={ticket.status} />
+                <PriorityChip priority={ticket.priority} />
+                {task?.blocked && (
+                  <Chip className="text-muted-foreground">
+                    <Hourglass aria-hidden className="size-3" />
+                    Waiting on other tasks
+                  </Chip>
+                )}
+                {task?.dueAt && (
+                  <Chip
+                    className={
+                      task.overdue
+                        ? "border-destructive/40 text-destructive"
+                        : undefined
+                    }
+                    title={fullDate(task.dueAt, timeZone)}
+                  >
+                    {task.overdue ? "Overdue, was due" : "Due"}{" "}
+                    {dueLabel(task.dueAt, timeZone)}
+                  </Chip>
+                )}
+                <SlaChip
+                  sla={ticket.sla}
+                  timeZone={timeZone}
+                  policyName={ticket.slaPolicyName}
                 />
+                {ticket.resolvedBy === "ai" && <AiBadge label="AI resolved" />}
+                {ticket.category && <Chip>{ticket.category}</Chip>}
+                {customChips.map(({ field, text }) => (
+                  <Chip key={field.key} title={field.label}>
+                    <span className="text-muted-foreground">
+                      {field.label}:
+                    </span>{" "}
+                    {text}
+                  </Chip>
+                ))}
+                {ticket.tags.map((tag) => (
+                  <Chip key={tag} className="text-muted-foreground">
+                    #{tag}
+                  </Chip>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-start gap-2">
+              {handResolve && !isMerged && (
+                <ResolveButton number={ticket.number} resolved={resolved} />
               )}
-              <LinksPanel
+              <TicketMoreMenu
                 number={ticket.number}
-                links={links}
-                canAdd={!isMerged}
+                canLink={!isMerged}
+                canClone={canClone}
+                canMerge={canMerge}
               />
+            </div>
+          </header>
+
+          <MergedBanner
+            number={ticket.number}
+            status={mergeState}
+            timeZone={timeZone}
+          />
+
+          <ThreadSummary
+            number={ticket.number}
+            stored={ticket.summary}
+            aiConnected={aiStatus.connected}
+          />
+
+          <SuggestionBanner
+            number={ticket.number}
+            suggestions={openSuggestions}
+            timeZone={timeZone}
+          />
+
+          {task?.isApproval && <ApprovalCard number={ticket.number} />}
+
+          {runbook?.role === "runbook" && (
+            <RunbookPanel
+              runbook={runbook.runbook}
+              timeZone={timeZone}
+              canChange={can(actor, "runbook.update")}
+            />
+          )}
+
+          <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
+            <div className="min-w-0">
+              <Timeline
+                items={items}
+                ctx={{
+                  fields,
+                  people: names,
+                  requesterName: ticket.requester.name,
+                  timeZone,
+                  isAdmin: user.role === "admin",
+                  mergedFrom,
+                }}
+              />
+              {/* A merged ticket takes no replies or notes: they belong on the ticket it was merged into. */}
+              {!isMerged && (
+                <>
+                  <div className="mt-3">
+                    <ReplyBox
+                      number={ticket.number}
+                      requesterName={ticket.requester.name}
+                      draft={ticket.draft}
+                      aiConnected={aiStatus.connected}
+                      uploadMode={attachments.uploadMode()}
+                      notesOnly={Boolean(task)}
+                    />
+                  </div>
+                  <div className="mt-3 hidden sm:block">
+                    <TicketShortcuts
+                      number={ticket.number}
+                      resolved={resolved}
+                      notesOnly={Boolean(task)}
+                      canResolve={handResolve}
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+            <div className="min-w-0 lg:sticky lg:top-6 lg:self-start">
+              {/* Fields are read-only on a merged ticket: a disabled fieldset locks every control in it. */}
+              <fieldset
+                disabled={isMerged}
+                className="contents [&_:disabled]:cursor-not-allowed [&_button:disabled]:opacity-50 [&_input:is([type=checkbox],[type=radio]):disabled]:opacity-50"
+              >
+                <TicketSidebar
+                  ticket={ticket}
+                  fields={fields}
+                  assignees={assignees}
+                  currentUserId={user.id}
+                  departments={departments.map((d) => ({
+                    id: d.id,
+                    name: d.name,
+                    label: d.label,
+                    depth: d.depth,
+                  }))}
+                  keepsAccess={keepsAccess}
+                  collaborators={people.map((p) => ({
+                    id: p.id,
+                    name: p.name,
+                  }))}
+                />
+              </fieldset>
+              <div className="mt-3 grid min-w-0 grid-cols-1 gap-3">
+                {/* A runbook task never emails anyone, so it has no reply recipients. */}
+                {!task && (
+                  <RecipientsPanel
+                    number={ticket.number}
+                    requester={{
+                      name: ticket.requester.name,
+                      email: ticket.requester.email,
+                    }}
+                    recipients={extraRecipients}
+                    canChange={!isMerged}
+                  />
+                )}
+                <LinksPanel
+                  number={ticket.number}
+                  links={links}
+                  canAdd={!isMerged}
+                />
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      </PresenceProvider>
     </SplitProvider>
   );
 }
